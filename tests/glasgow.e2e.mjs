@@ -245,6 +245,38 @@ try {
 	check('clearing or deleting it alone is refused', (await call('POST', '/api/glasgow/clear', { q: 'fz' }, presenter)).status === 409 && (await call('DELETE', '/api/glasgow/questions/fz', undefined, presenter)).status === 409);
 	check('unfreeze, then it deletes', (await call('POST', '/api/glasgow/unfreeze', { q: 'fz' }, presenter)).status === 200 && (await call('DELETE', '/api/glasgow/questions/fz', undefined, presenter)).data?.answers === 1);
 
+	console.log('New types: order, tap, scale, re-ask, pictures (through the Functions routes)');
+	await call('PUT', '/api/glasgow/questions/ord', { type: 'order', prompt: 'Order them', items: ['A', 'B', 'C'], correct: [2, 1, 0] }, presenter);
+	{ const q = (await call('GET', '/api/glasgow/state')).data.questions.find((x) => x.id === 'ord'); check('/state lists the order items but never the correct order', q?.items?.length === 3 && !('correct' in q), JSON.stringify(q)); }
+	await call('POST', '/api/glasgow/current', { q: 'ord' }, presenter);
+	await call('POST', '/api/glasgow/answer', { q: 'ord', value: [2, 1, 0], device: dev(50) });
+	await call('POST', '/api/glasgow/answer', { q: 'ord', value: [0, 1, 2], device: dev(51) });
+	r = await call('GET', '/api/glasgow/results?q=ord');
+	check('order results: answers and mean ranks, no scores without the token', r.data.count === 2 && JSON.stringify(r.data.meanRank) === '[2,2,2]' && !('scores' in r.data), JSON.stringify(r.data));
+	r = await call('GET', '/api/glasgow/results?q=ord', undefined, presenter);
+	check('…with the token: scores, closest first', r.data.scores?.[0]?.distance === 0 && r.data.scores?.[1]?.distance === 3, JSON.stringify(r.data));
+	const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 73, 72, 68, 82]);
+	check('picture upload needs the token', (await fetch(`${BASE}/api/glasgow/image`, { method: 'POST', headers: { 'content-type': 'image/png' }, body: png })).status === 401);
+	const up = await (await fetch(`${BASE}/api/glasgow/image`, { method: 'POST', headers: { 'content-type': 'image/png', ...presenter }, body: png })).json();
+	const img = await fetch(BASE + up.url);
+	check('an uploaded picture is served from the site, cached, nosniff', img.status === 200 && img.headers.get('content-type') === 'image/png' && /immutable/.test(img.headers.get('cache-control') || '') && (await img.arrayBuffer()).byteLength === png.length, JSON.stringify(up));
+	r = await call('PUT', '/api/glasgow/questions/tp', { type: 'tap', prompt: 'Tap it', image: up.url, regions: [{ rect: [0, 0, 0.5, 1] }, { rect: [0.5, 0, 0.5, 1] }], correct: 'A' }, presenter);
+	check('a tap question on that picture', r.status === 200 && r.data.question.regions[1].id === 'B' && !('correct' in r.data.question), JSON.stringify(r.data));
+	await call('POST', '/api/glasgow/current', { q: 'tp' }, presenter);
+	await call('POST', '/api/glasgow/answer', { q: 'tp', value: 'B', device: dev(50) });
+	r = await call('GET', '/api/glasgow/results?q=tp', undefined, presenter);
+	check('tap results: counts, picks with region, the correct one for the presenter', JSON.stringify(r.data.counts) === '[0,1]' && r.data.picks[0].region === 'B' && r.data.picks[0].correct === false && r.data.winner === null, JSON.stringify(r.data));
+	await call('PUT', '/api/glasgow/questions/tp2', { reaskOf: 'tp' }, presenter);
+	await call('POST', '/api/glasgow/current', { q: 'tp2' }, presenter);
+	await call('POST', '/api/glasgow/answer', { q: 'tp2', value: 'A', device: dev(50) });
+	r = await call('GET', '/api/glasgow/results?q=tp2&compare=1');
+	check('re-ask compare: phone matched, changed B → A', r.data.perPhone?.both === 1 && r.data.perPhone.changes[0].from.region === 'B' && r.data.perPhone.changes[0].to.region === 'A' && !JSON.stringify(r.data).includes('device-'), JSON.stringify(r.data));
+	r = await call('PUT', '/api/glasgow/questions/sc', { type: 'number', prompt: 'Sure?', scale: { min: 1, max: 5, labels: ['No', 'Yes'] } }, presenter);
+	check('a number shown as a scale', r.status === 200 && r.data.question.display === 'scale' && r.data.question.labels[1] === 'Yes' && r.data.question.step === 1, JSON.stringify(r.data));
+	await call('POST', '/api/glasgow/current', { q: null }, presenter);
+	for (const id of ['ord', 'tp', 'tp2', 'sc']) await call('DELETE', `/api/glasgow/questions/${id}`, undefined, presenter);
+	check('the picture can be deleted', (await fetch(BASE + up.url, { method: 'DELETE', headers: presenter })).status === 200 && (await fetch(BASE + up.url)).status === 404);
+
 	console.log('Closing');
 	r = await call('POST', '/api/glasgow/current', { q: null }, presenter);
 	check('the presenter can show nothing', r.status === 200 && r.data.current === null && (await call('GET', '/api/glasgow/state')).data.current === null);

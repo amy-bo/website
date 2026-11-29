@@ -1,5 +1,5 @@
 // Live lecture polling: the D1 side, with its tables (created on first use).
-import { checkAnswer, checkTeam, choicePicks, choiceResults, DEVICE_RE, isBlocked, json, fail, numberResults, rateKey, snapshotCounts, textResults, tokenMatches } from './core';
+import { CORS, checkAnswer, checkTeam, choicePicks, choiceResults, DEVICE_RE, isBlocked, json, fail, meanRanks, numberResults, orderResults, parseOrder, rateKey, snapshotCounts, tapResults, textResults, tokenMatches } from './core';
 import { findSet, type Question, type QuestionSet } from './sets';
 import { checkQuestion, publicQuestion, seedRows } from './questions';
 
@@ -55,6 +55,10 @@ const SCHEMA = [
 	// for a poll whose answers were wiped before freezing existed (eventsandeye/migrations/0013_glasgow_frozen_polls.sql,
 	// which creates this same table). Totals only: no device, nothing personal, so it has no delete_after.
 	`CREATE TABLE IF NOT EXISTS glasgow_frozen (set_id TEXT NOT NULL, q TEXT NOT NULL, at TEXT NOT NULL, counts TEXT, PRIMARY KEY (set_id, q))`,
+	// Pictures for "tap the picture" questions, uploaded by the presenter (POST /image) and served from amybo.org. The
+	// presenter's own slides, nothing about the audience, so they have no delete_after: DELETE /image/<name> removes one.
+	// Kept here rather than in the link pages' R2 bucket, whose sweep deletes every object no link page uses.
+	`CREATE TABLE IF NOT EXISTS glasgow_images (name TEXT PRIMARY KEY, type TEXT NOT NULL, bytes BLOB NOT NULL, size INTEGER NOT NULL, at TEXT NOT NULL)`,
 ];
 const ready = new WeakMap<D1Database, Promise<unknown>>();
 /** Once per Worker instance (per database binding); retried if it failed. */
@@ -115,31 +119,112 @@ export async function getState(env: GlasgowEnv, setId: string | null) {
 		questions: (await getQuestions(env, set)).map((q) => (frozen.has(q.id) ? { ...publicQuestion(q), frozen: true } : publicQuestion(q))) });
 }
 
-export async function getResults(env: GlasgowEnv, setId: string | null, qId: string | null) {
+/** GET /results?q= (and &compare=1 for a re-ask). With a valid X-Presenter-Token, also the correct answers and scores. */
+export async function getResults(env: GlasgowEnv, setId: string | null, qId: string | null, request?: Request) {
 	await ensureSchema(env.DB);
 	const set = findSet(setId);
 	if (!set) return fail(404, 'No such question set.');
 	const q = await getQuestion(env, set, qId);
 	if (!q) return fail(404, 'No such question.');
+	const isPresenter = !!request && tokenMatches(request.headers.get('x-presenter-token'), env.GLASGOW_PRESENTER_TOKEN);
 	const frozen = await frozenOf(env, set.id);
-	const base = { set: set.id, q: q.id, updatedAt: now(), ...(frozen.has(q.id) ? { frozen: true } : {}) };
+	if (request && new URL(request.url).searchParams.get('compare') === '1') return compareResults(env, set, q, frozen, isPresenter);
+	return json(await resultsOf(env, set, q, frozen, isPresenter));
+}
+
+async function resultsOf(env: GlasgowEnv, set: QuestionSet, q: Question, frozen: Map<string, string | null>, isPresenter: boolean) {
+	const base = { set: set.id, q: q.id, updatedAt: now(), ...(frozen.has(q.id) ? { frozen: true } : {}), ...(q.reaskOf ? { reaskOf: q.reaskOf } : {}) };
 	// A frozen poll with restored totals shows those, with no individual answers.
 	const restored = frozen.has(q.id) ? snapshotCounts(q, frozen.get(q.id)) : null;
-	if (restored && q.type === 'choice') return json({ ...base, ...choiceResults(q, restored.flatMap((n, i) => Array<number>(n).fill(i))), picks: [], restored: true });
-	if (q.type === 'number' || q.type === 'choice') {
+	if (restored && q.type === 'choice') return { ...base, ...choiceResults(q, restored.flatMap((n, i) => Array<number>(n).fill(i))), picks: [], restored: true };
+	if (restored && q.type === 'tap') return { ...base, ...tapResults(q, []), counts: restored, count: restored.reduce((a, b) => a + b, 0), restored: true };
+	if (q.type === 'number' || q.type === 'choice' || q.type === 'tap') {
 		const rows = (await env.DB.prepare('SELECT value_num FROM glasgow_answers WHERE set_id = ? AND q = ? AND value_num IS NOT NULL').bind(set.id, q.id).all<{ value_num: number }>()).results;
 		const values = rows.map((r: { value_num: number }) => r.value_num);
-		if (q.type === 'number') return json({ ...base, ...numberResults(q, values) });
+		if (q.type === 'number') return { ...base, ...numberResults(q, values) };
 		// Also each answer with its time and team (additive: "picks"), so a quiz can see which team chose what first.
 		const pickRows = (await env.DB.prepare(`SELECT a.id, a.value_num, a.updated_at AS at, t.team FROM glasgow_answers a
 			LEFT JOIN glasgow_answer_teams t ON t.answer_id = a.id
 			WHERE a.set_id = ? AND a.q = ? AND a.value_num IS NOT NULL AND a.blocked = 0 AND a.hidden = 0 ORDER BY a.updated_at ASC, a.id ASC LIMIT ?`).bind(set.id, q.id, MAX_TEXTS).all<{ id: number; value_num: number; at: string; team: string | null }>()).results;
-		return json({ ...base, ...choiceResults(q, values), picks: choicePicks(q, pickRows) });
+		if (q.type === 'tap') return { ...base, ...tapResults(q, pickRows, isPresenter ? q.correct ?? null : null) };
+		return { ...base, ...choiceResults(q, values), picks: choicePicks(q, pickRows) };
+	}
+	if (q.type === 'order') {
+		const rows = (await env.DB.prepare(`SELECT a.id, a.value_text AS text, a.updated_at AS at, t.team FROM glasgow_answers a
+			LEFT JOIN glasgow_answer_teams t ON t.answer_id = a.id
+			WHERE a.set_id = ? AND a.q = ? AND a.value_text IS NOT NULL AND a.blocked = 0 AND a.hidden = 0 ORDER BY a.updated_at ASC, a.id ASC LIMIT ?`).bind(set.id, q.id, MAX_TEXTS).all<{ id: number; text: string; at: string; team: string | null }>()).results;
+		return { ...base, ...orderResults(q, rows, isPresenter ? q.correct ?? null : null) };
 	}
 	const rows = (await env.DB.prepare(`SELECT a.id, a.value_text AS text, a.updated_at AS at, t.team FROM glasgow_answers a
 		LEFT JOIN glasgow_answer_teams t ON t.answer_id = a.id
 		WHERE a.set_id = ? AND a.q = ? AND a.value_text IS NOT NULL AND a.blocked = 0 AND a.hidden = 0 ORDER BY a.updated_at DESC, a.id DESC LIMIT ?`).bind(set.id, q.id, MAX_TEXTS).all<{ id: number; text: string; at: string; team: string | null }>()).results;
-	return json({ ...base, ...textResults(q, rows) });
+	return { ...base, ...textResults(q, rows) };
+}
+
+type Row = { id: number; device: string; value_num: number | null; value_text: string | null; at: string; team: string | null };
+/** One shown answer's value, as /results?compare=1 gives it: a number, a text, an order (item indices) or {option, text}. */
+function valueOf(q: Question, r: Row): unknown {
+	if (q.type === 'number') return r.value_num;
+	if (q.type === 'choice') return r.value_num !== null && q.options[r.value_num] !== undefined ? { option: r.value_num, text: q.options[r.value_num] } : null;
+	if (q.type === 'tap') return r.value_num !== null && q.regions[r.value_num] ? { option: r.value_num, region: q.regions[r.value_num].id, text: q.regions[r.value_num].label } : null;
+	if (q.type === 'order') return parseOrder(q, r.value_text);
+	return r.value_text;
+}
+/** A group's answers in short: how many, and counts, mean and median, or mean rank, by type. */
+function aggregate(q: Question, rows: Row[]) {
+	if (q.type === 'number') { const r = numberResults(q, rows.map((x) => x.value_num).filter((v): v is number => v !== null)); return { count: r.count, mean: r.mean, median: r.median }; }
+	if (q.type === 'choice' || q.type === 'tap') {
+		const counts = (q.type === 'choice' ? q.options : q.regions).map(() => 0);
+		for (const x of rows) if (x.value_num !== null && x.value_num >= 0 && x.value_num < counts.length) counts[x.value_num]++;
+		return { count: counts.reduce((a, b) => a + b, 0), counts };
+	}
+	if (q.type === 'order') { const orders = rows.map((x) => parseOrder(q, x.value_text)).filter((o): o is number[] => !!o); return { count: orders.length, meanRank: meanRanks(q.items.length, orders) }; }
+	return { count: rows.length };
+}
+
+/**
+ * GET /results?q=<re-ask>&compare=1: the original round and the re-ask side by side ("before" and "after"), with the
+ * phones that answered both (whether each changed, from what to what: never which phone) and the totals per team. When
+ * the original survives only as restored totals (a frozen poll whose answers were wiped), there are no per-phone answers
+ * to match: perPhone and the "before" side of teams are null, and beforeRestored says why.
+ */
+async function compareResults(env: GlasgowEnv, set: QuestionSet, q: Question, frozen: Map<string, string | null>, isPresenter: boolean) {
+	if (!q.reaskOf) return fail(400, 'That question is not a re-ask: create it with "reaskOf": "<original id>".');
+	const orig = await getQuestion(env, set, q.reaskOf);
+	if (!orig) return fail(404, `The original question (${q.reaskOf}) is not there any more.`);
+	const [before, after] = [await resultsOf(env, set, orig, frozen, isPresenter), await resultsOf(env, set, q, frozen, isPresenter)];
+	const beforeRestored = 'restored' in before && before.restored === true;
+	const rowsOf = async (id: string) => (await env.DB.prepare(`SELECT a.id, a.device, a.value_num, a.value_text, a.updated_at AS at, t.team FROM glasgow_answers a
+		LEFT JOIN glasgow_answer_teams t ON t.answer_id = a.id WHERE a.set_id = ? AND a.q = ? AND a.blocked = 0 AND a.hidden = 0 ORDER BY a.updated_at ASC, a.id ASC LIMIT ?`)
+		.bind(set.id, id, MAX_TEXTS).all<Row>()).results;
+	const afterRows = await rowsOf(q.id);
+	const beforeRows = beforeRestored ? [] : await rowsOf(orig.id);
+	const multi = (x: Question) => x.type === 'text' && !!x.multiple;
+	let perPhone = null as null | Record<string, unknown>, perPhoneNote: string | undefined;
+	if (beforeRestored) perPhoneNote = 'The first round survives only as restored totals, so no phone can be matched across the two rounds.';
+	else if (multi(orig) || multi(q)) perPhoneNote = 'A word cloud takes many answers per phone, so phones are not matched across rounds.';
+	else {
+		const was = new Map(beforeRows.map((r: Row) => [r.device, r]));
+		const changes = afterRows.filter((r: Row) => was.has(r.device)).map((r: Row) => {
+			const b = was.get(r.device)!, from = valueOf(orig, b), to = valueOf(q, r);
+			const team = r.team ?? b.team;
+			return { from, to, changed: JSON.stringify(from) !== JSON.stringify(to), ...(team ? { team } : {}) };
+		});
+		const n = changes.filter((c: { changed: boolean }) => c.changed).length;
+		perPhone = { both: changes.length, changed: n, same: changes.length - n, onlyBefore: beforeRows.length - changes.length, onlyAfter: afterRows.length - changes.length, changes };
+		if ((orig.type === 'choice' || orig.type === 'tap') && (q.type === 'choice' || q.type === 'tap')) {
+			// moves[from][to]: how many phones went from one option to another (the diagonal stayed put).
+			const size = (x: Question) => (x.type === 'choice' ? x.options.length : x.type === 'tap' ? x.regions.length : 0);
+			const moves = Array.from({ length: size(orig) }, () => Array<number>(size(q)).fill(0));
+			for (const c of changes as { from: { option: number } | null; to: { option: number } | null }[]) if (c.from && c.to && moves[c.from.option]) moves[c.from.option][c.to.option]++;
+			perPhone.moves = moves;
+		}
+	}
+	const teamsOf = (rows: Row[]) => new Set(rows.map((r) => r.team).filter((t): t is string => !!t));
+	const names = [...new Set([...teamsOf(beforeRows), ...teamsOf(afterRows)])].sort((a, b) => a.localeCompare(b));
+	const teams = names.map((team) => ({ team, before: beforeRestored ? null : aggregate(orig, beforeRows.filter((r: Row) => r.team === team)), after: aggregate(q, afterRows.filter((r: Row) => r.team === team)) }));
+	return json({ set: set.id, q: q.id, reaskOf: orig.id, type: q.type, updatedAt: now(), compare: true, beforeRestored, before, after,
+		perPhone, ...(perPhoneNote ? { perPhoneNote } : {}), teams });
 }
 
 /** Counts one hit against a key in the current minute; true while under the limit. */
@@ -188,7 +273,7 @@ export async function postAnswer(env: GlasgowEnv, request: Request) {
 		.bind(set.id, q.id, device, checked.num, checked.text, blocked, t, t, set.deleteAfter).run();
 	const row = await env.DB.prepare('SELECT id FROM glasgow_answers WHERE set_id = ? AND q = ? AND device = ?').bind(set.id, q.id, device).first<{ id: number }>();
 	if (row?.id) await setTeam(env, row.id, team, set.deleteAfter);
-	return json({ ok: true, q: q.id, value: checked.num ?? checked.text, id: row?.id ?? null, ...(team ? { team } : {}) });
+	return json({ ok: true, q: q.id, value: q.type === 'order' ? JSON.parse(checked.text!) : checked.num ?? checked.text, id: row?.id ?? null, ...(team ? { team } : {}) });
 }
 
 /** The answer's team: replaced by the latest send, and removed when an answer is changed from a phone with no team. */
@@ -255,9 +340,14 @@ export async function putQuestion(env: GlasgowEnv, request: Request, id: string)
 	try { body = await request.json(); } catch { return fail(400, 'Expected JSON.'); }
 	const set = findSet(typeof body?.set === 'string' ? body.set : new URL(request.url).searchParams.get('set'));
 	if (!set) return fail(404, 'No such question set.');
+	const existing = await getQuestions(env, set);
+	// A re-ask: {"reaskOf": "<id>"} alone asks the original again as it was; anything else sent (a new prompt, say) wins.
+	const orig = typeof body?.reaskOf === 'string' && body.reaskOf ? existing.find((x) => x.id === body.reaskOf) : undefined;
+	if (typeof body?.reaskOf === 'string' && body.reaskOf && body.reaskOf !== id && !orig) return fail(404, `No question ${body.reaskOf} to re-ask.`);
+	if (orig && body?.type === undefined) { const { id: _i, reaskOf: _r, ...def } = orig; body = { ...def, ...body }; }
 	const checked = checkQuestion(id, body);
 	if (!checked.ok) return fail(400, checked.error);
-	const existing = await getQuestions(env, set);
+	if (orig && orig.type !== checked.question.type) return fail(400, `A re-ask must be the same type as ${orig.id} (${orig.type}).`);
 	const was = await env.DB.prepare('SELECT ord, def FROM glasgow_qdefs WHERE set_id = ? AND id = ?').bind(set.id, id).first<{ ord: number; def: string }>();
 	// A frozen poll keeps its definition (its totals belong to those options); sending the same one again is harmless.
 	if (was && was.def !== JSON.stringify(checked.question) && (await isFrozen(env, set.id, id))) return frozenFail();
@@ -265,7 +355,8 @@ export async function putQuestion(env: GlasgowEnv, request: Request, id: string)
 	await env.DB.prepare(`INSERT INTO glasgow_qdefs (set_id, id, ord, def, updated_at) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT (set_id, id) DO UPDATE SET ord = excluded.ord, def = excluded.def, updated_at = excluded.updated_at`).bind(set.id, id, ord, JSON.stringify(checked.question), now()).run();
 	const answers = (await env.DB.prepare('SELECT COUNT(*) AS n FROM glasgow_answers WHERE set_id = ? AND q = ?').bind(set.id, id).first<{ n: number }>())?.n ?? 0;
-	return json({ ok: true, created: !was, question: publicQuestion(checked.question), order: ord, answers });
+	const correct = (checked.question as { correct?: unknown }).correct;
+	return json({ ok: true, created: !was, question: publicQuestion(checked.question), ...(correct ? { correct } : {}), order: ord, answers });
 }
 
 /** DELETE /questions/<id> (presenter): the question and its answers. Not the one showing. */
@@ -326,4 +417,78 @@ export async function postUnfreeze(env: GlasgowEnv, request: Request) {
 	if (row.counts !== null && body?.discardRestored !== true) return fail(409, 'This poll shows restored totals, which unfreezing deletes for good: send "discardRestored": true to do it anyway.');
 	await env.DB.prepare('DELETE FROM glasgow_frozen WHERE set_id = ? AND q = ?').bind(set.id, q).run();
 	return json({ ok: true, q, frozen: false });
+}
+
+// ---- pictures for tap questions ----
+
+/** Largest picture the presenter can upload: well under D1's 2 MB per value, and quick enough on a lecture theatre's wifi. */
+export const IMAGE_LIMIT = 1_500_000;
+/** Pictures kept at most (the presenter deletes old ones with DELETE /image/<name>). */
+const IMAGE_MAX_COUNT = 300;
+const IMAGE_TYPES: Record<string, { ext: string; magic: (b: Uint8Array) => boolean }> = {
+	'image/png': { ext: 'png', magic: (b) => [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((x, i) => b[i] === x) },
+	'image/jpeg': { ext: 'jpg', magic: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+	'image/gif': { ext: 'gif', magic: (b) => [0x47, 0x49, 0x46, 0x38].every((x, i) => b[i] === x) },
+	'image/webp': { ext: 'webp', magic: (b) => [0x52, 0x49, 0x46, 0x46].every((x, i) => b[i] === x) && [0x57, 0x45, 0x42, 0x50].every((x, i) => b[i + 8] === x) },
+};
+export const IMAGE_NAME_RE = /^[A-Za-z0-9_-]{16,32}\.(png|jpg|gif|webp)$/;
+
+/** The body, or null once it passes limit bytes (a missing or false content-length cannot make it read more). */
+async function readLimited(req: Request, limit: number): Promise<Uint8Array | null> {
+	if (!req.body) return new Uint8Array();
+	const reader = req.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let size = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		size += value.byteLength;
+		if (size > limit) { await reader.cancel(); return null; }
+		chunks.push(value);
+	}
+	const out = new Uint8Array(size);
+	let o = 0;
+	for (const c of chunks) { out.set(c, o); o += c.byteLength; }
+	return out;
+}
+
+/** POST /image (presenter): the picture itself as the body, Content-Type image/png, jpeg, webp or gif, up to 1.5 MB. */
+export async function postImage(env: GlasgowEnv, request: Request) {
+	const denied = presenter(env, request);
+	if (denied) return denied;
+	await ensureSchema(env.DB);
+	const type = (request.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+	const kind = IMAGE_TYPES[type];
+	if (!kind) return fail(415, 'Send a PNG, JPEG, WebP or GIF picture, with its Content-Type.');
+	const tooLarge = () => fail(413, `That picture is too large (${IMAGE_LIMIT / 1e6} MB at most).`);
+	if (Number(request.headers.get('content-length')) > IMAGE_LIMIT) return tooLarge();
+	const bytes = await readLimited(request, IMAGE_LIMIT);
+	if (!bytes) return tooLarge();
+	if (bytes.byteLength < 12 || !kind.magic(bytes)) return fail(415, 'That file is not the kind of picture it says it is.');
+	const n = (await env.DB.prepare('SELECT COUNT(*) AS n FROM glasgow_images').first<{ n: number }>())?.n ?? 0;
+	if (n >= IMAGE_MAX_COUNT) return fail(429, `There are ${IMAGE_MAX_COUNT} pictures already: delete some first.`);
+	const id = crypto.getRandomValues(new Uint8Array(15));
+	const name = `${btoa(String.fromCharCode(...id)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}.${kind.ext}`;
+	await env.DB.prepare('INSERT INTO glasgow_images (name, type, bytes, size, at) VALUES (?, ?, ?, ?, ?)').bind(name, type, bytes, bytes.byteLength, now()).run();
+	return json({ ok: true, url: `/api/glasgow/image/${name}`, name, type, size: bytes.byteLength });
+}
+
+/** GET /image/<name>: a picture, cached for a year (names are random and never reused). */
+export async function getImage(env: GlasgowEnv, name: string) {
+	if (!IMAGE_NAME_RE.test(name)) return new Response('Not found', { status: 404, headers: CORS });
+	await ensureSchema(env.DB);
+	const row = await env.DB.prepare('SELECT type, bytes FROM glasgow_images WHERE name = ?').bind(name).first<{ type: string; bytes: ArrayBuffer | Uint8Array | number[] }>();
+	if (!row) return new Response('Not found', { status: 404, headers: CORS });
+	const bytes = row.bytes instanceof Uint8Array ? row.bytes : new Uint8Array(row.bytes as ArrayBuffer);
+	return new Response(bytes, { headers: { 'content-type': row.type, 'cache-control': 'public, max-age=31536000, immutable', 'x-content-type-options': 'nosniff', ...CORS } });
+}
+
+/** DELETE /image/<name> (presenter). */
+export async function deleteImage(env: GlasgowEnv, request: Request, name: string) {
+	const denied = presenter(env, request);
+	if (denied) return denied;
+	await ensureSchema(env.DB);
+	const r = await env.DB.prepare('DELETE FROM glasgow_images WHERE name = ?').bind(name).run();
+	if (!r.meta.changes) return fail(404, 'No such picture.');
+	return json({ ok: true });
 }

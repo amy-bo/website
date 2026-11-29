@@ -40,6 +40,19 @@ const set = findSet(ACTIVE_SET)!;
 				<label class="exact" for="number-input">Or type it exactly <input id="number-input" type="number" inputmode="decimal" /><span id="number-unit"></span></label>
 			</div>
 			<div id="choice-box" hidden role="group" aria-labelledby="prompt"></div>
+			<div id="scale-box" hidden>
+				<div id="scale-buttons" role="group" aria-labelledby="prompt"></div>
+				<div class="ends" aria-hidden="true"><span id="scale-left"></span><span id="scale-right"></span></div>
+			</div>
+			<div id="order-box" hidden>
+				<p class="hint">Drag the items, or use the arrows, to put them in order: top first. Then send.</p>
+				<ol id="order-list" aria-labelledby="prompt"></ol>
+			</div>
+			<div id="tap-box" hidden>
+				<p class="hint" id="tap-hint"></p>
+				<div id="tap-figure" hidden><img id="tap-img" alt="" decoding="async" /><svg id="tap-svg" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"></svg></div>
+				<div id="tap-buttons" role="group" aria-labelledby="prompt"></div>
+			</div>
 			<div id="text-box" hidden>
 				<label for="text-input" class="vh">Your answer</label>
 				<input id="text-input" type="text" autocomplete="off" enterkeyhint="send" />
@@ -67,7 +80,9 @@ const set = findSet(ACTIVE_SET)!;
 	</main>
 
 	<script>
-		type Q = { id: string; type: 'number' | 'text' | 'choice'; options?: string[]; colors?: (string | null)[]; prompt: string; min?: number; max?: number; step?: number; scale?: 'linear' | 'log'; unit?: string; maxLength?: number; multiple?: boolean };
+		type Region = { id: string; label: string; color: string; rect?: [number, number, number, number]; points?: [number, number][] };
+		type Q = { id: string; type: 'number' | 'text' | 'choice' | 'order' | 'tap'; options?: string[]; colors?: (string | null)[]; prompt: string; min?: number; max?: number; step?: number; scale?: 'linear' | 'log'; unit?: string; maxLength?: number; multiple?: boolean;
+			display?: 'scale'; labels?: [string, string]; items?: string[]; image?: string; alt?: string; regions?: Region[] };
 		type State = { set: string; current: string | null; pollSeconds: number; questions: Q[] };
 		const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 		const app = $('app'), setId = app.dataset.set || '';
@@ -107,7 +122,7 @@ const set = findSet(ACTIVE_SET)!;
 
 		const form = $<HTMLFormElement>('question'), waiting = $('waiting'), status = $('status'), prompt = $('prompt');
 		const numBox = $('number-box'), range = $<HTMLInputElement>('number-range'), exact = $<HTMLInputElement>('number-input'), out = $<HTMLOutputElement>('number-out');
-		const choiceBox = $('choice-box');
+		const choiceBox = $('choice-box'), scaleBox = $('scale-box'), orderBox = $('order-box'), orderList = $('order-list'), tapBox = $('tap-box');
 		const textBox = $('text-box'), text = $<HTMLInputElement>('text-input'), count = $('text-count'), send = $<HTMLButtonElement>('send');
 		let shown: Q | null = null;
 		let sending = false;
@@ -164,6 +179,112 @@ const set = findSet(ACTIVE_SET)!;
 			return 1.05 / (L + 0.05) >= (L + 0.05) / 0.05 ? '#fff' : '#111';
 		}
 
+		// A rating scale: a row of buttons for a few whole numbers (1 to 5, say), each sending at a tap.
+		const scaleButtons = (q: Q) => q.display === 'scale' && Number.isInteger(q.step) && Number.isInteger(q.min) && Math.round(((q.max ?? 0) - (q.min ?? 0)) / (q.step || 1)) + 1 <= 11;
+
+		// Put in order: the items start in a shuffled order made from this phone's id, so it stays the same on every redraw.
+		function shuffled(q: Q): number[] {
+			const n = q.items?.length ?? 0, out = Array.from({ length: n }, (_, i) => i);
+			let h = 2166136261;
+			for (const c of device + q.id) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+			const rand = () => { h = Math.imul(h ^ (h >>> 15), 2246822507); h = Math.imul(h ^ (h >>> 13), 3266489909); return ((h ^= h >>> 16) >>> 0) / 4294967296; };
+			for (let i = n - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [out[i], out[j]] = [out[j], out[i]]; }
+			// Never already in the items' own order (the order the presenter typed them, often the answer).
+			if (n > 1 && out.every((x, i) => x === i)) out.push(out.shift()!);
+			return out;
+		}
+		const orderNow = () => [...orderList.children].map((li) => Number((li as HTMLElement).dataset.item));
+		function drawOrder(q: Q, order: number[]) {
+			orderList.replaceChildren(...order.map((item) => {
+				const li = document.createElement('li');
+				li.dataset.item = String(item);
+				const grip = document.createElement('span'); grip.className = 'grip'; grip.setAttribute('aria-hidden', 'true'); grip.textContent = '⠿';
+				const label = document.createElement('span'); label.className = 'item'; label.textContent = q.items?.[item] ?? '';
+				const up = document.createElement('button'), down = document.createElement('button');
+				up.type = down.type = 'button'; up.className = down.className = 'move';
+				up.textContent = '↑'; down.textContent = '↓';
+				up.addEventListener('click', () => moveItem(li, -1, up));
+				down.addEventListener('click', () => moveItem(li, 1, down));
+				li.append(grip, label, up, down);
+				li.addEventListener('pointerdown', (e) => startDrag(e, li));
+				return li;
+			}));
+			labelMoves();
+		}
+		function labelMoves() {
+			const lis = [...orderList.children] as HTMLElement[];
+			lis.forEach((li, i) => {
+				const name = li.querySelector('.item')?.textContent ?? '';
+				const [up, down] = li.querySelectorAll<HTMLButtonElement>('button.move');
+				up.disabled = i === 0; down.disabled = i === lis.length - 1;
+				up.setAttribute('aria-label', `Move ${name} up (now ${i + 1} of ${lis.length})`);
+				down.setAttribute('aria-label', `Move ${name} down (now ${i + 1} of ${lis.length})`);
+			});
+		}
+		function moveItem(li: HTMLElement, by: number, focus?: HTMLButtonElement) {
+			const sib = by < 0 ? li.previousElementSibling : li.nextElementSibling;
+			if (!sib) return;
+			by < 0 ? orderList.insertBefore(li, sib) : orderList.insertBefore(sib, li);
+			labelMoves();
+			if (focus) (focus.disabled ? (li.querySelector<HTMLButtonElement>('button.move:not(:disabled)')) : focus)?.focus();
+			status.textContent = `${li.querySelector('.item')?.textContent} is now number ${[...orderList.children].indexOf(li) + 1}.`;
+		}
+		// Dragging: the item follows the finger and the others make way, by the middle of each.
+		function startDrag(e: PointerEvent, li: HTMLElement) {
+			if ((e.target as HTMLElement).closest('button')) return;
+			e.preventDefault();
+			li.setPointerCapture(e.pointerId);
+			li.classList.add('dragging');
+			const move = (ev: PointerEvent) => {
+				const others = ([...orderList.children] as HTMLElement[]).filter((x) => x !== li);
+				const before = others.find((x) => { const r = x.getBoundingClientRect(); return ev.clientY < r.top + r.height / 2; });
+				if (before) { if (li.nextElementSibling !== before) orderList.insertBefore(li, before); }
+				else if (orderList.lastElementChild !== li) orderList.append(li);
+			};
+			const end = () => { li.classList.remove('dragging'); li.removeEventListener('pointermove', move); li.removeEventListener('pointerup', end); li.removeEventListener('pointercancel', end); labelMoves(); };
+			li.addEventListener('pointermove', move); li.addEventListener('pointerup', end); li.addEventListener('pointercancel', end);
+		}
+
+		// Tap the picture: the coloured lettered buttons come straight from the question, so they work at once (the
+		// picture is on the screen at the front); the picture, with its parts tappable, joins them if it loads.
+		function drawTap(q: Q, previous: string | null) {
+			const regions = q.regions || [];
+			$('tap-hint').textContent = 'Tap the part of the picture, or its button. The picture is also on the screen at the front.';
+			$('tap-buttons').replaceChildren(...regions.map((r, i) => {
+				const b = document.createElement('button');
+				b.type = 'button'; b.className = 'choice tone-own tap-choice';
+				b.style.background = r.color; b.style.color = inkFor(r.color);
+				const letter = document.createElement('span'); letter.className = 'letter'; letter.textContent = r.id;
+				b.append(letter, r.label !== r.id ? r.label : '');
+				b.setAttribute('aria-pressed', String(previous === String(i)));
+				b.addEventListener('click', () => sendAnswer(q, i));
+				return b;
+			}));
+			const fig = $('tap-figure'), img = $<HTMLImageElement>('tap-img'), svg = $('tap-svg');
+			fig.hidden = true;
+			const NS = 'http://www.w3.org/2000/svg';
+			svg.replaceChildren(...regions.map((r, i) => {
+				const shape = document.createElementNS(NS, r.rect ? 'rect' : 'polygon');
+				if (r.rect) { const [x, y, w, h] = r.rect; Object.entries({ x, y, width: w, height: h }).forEach(([k, v]) => shape.setAttribute(k, String(v))); }
+				else shape.setAttribute('points', (r.points || []).map((p) => p.join(',')).join(' '));
+				shape.setAttribute('fill', r.color); shape.setAttribute('stroke', r.color);
+				shape.setAttribute('class', 'region' + (previous === String(i) ? ' picked' : ''));
+				shape.addEventListener('click', () => sendAnswer(q, i));
+				return shape;
+			}));
+			const loaded = () => { if (shown?.id === q.id) { fig.hidden = false; tapBox.classList.add('has-image'); } };
+			img.onload = loaded;
+			img.onerror = () => { fig.hidden = true; tapBox.classList.remove('has-image'); };
+			tapBox.classList.remove('has-image');
+			img.alt = q.alt || '';
+			if (q.image && img.getAttribute('src') !== q.image) img.src = q.image;
+			else if (img.complete && img.naturalWidth) loaded();
+		}
+		function markTap(i: number) {
+			$('tap-buttons').querySelectorAll('button').forEach((b, j) => b.setAttribute('aria-pressed', String(i === j)));
+			$('tap-svg').querySelectorAll('.region').forEach((r, j) => r.classList.toggle('picked', i === j));
+		}
+
 		function show(q: Q | null) {
 			// Redrawn only when the question changes, or the presenter edits it while it is showing.
 			if (shown && q && JSON.stringify(shown) === JSON.stringify(q)) return;
@@ -173,8 +294,11 @@ const set = findSet(ACTIVE_SET)!;
 			waiting.hidden = true; form.hidden = false;
 			prompt.textContent = q.prompt;
 			const previous = get(sentKey(q.id));
-			numBox.hidden = q.type !== 'number'; textBox.hidden = q.type !== 'text'; choiceBox.hidden = q.type !== 'choice';
-			send.hidden = q.type === 'choice';
+			const buttonsScale = q.type === 'number' && scaleButtons(q);
+			numBox.hidden = q.type !== 'number' || buttonsScale; textBox.hidden = q.type !== 'text'; choiceBox.hidden = q.type !== 'choice';
+			scaleBox.hidden = !buttonsScale; orderBox.hidden = q.type !== 'order'; tapBox.hidden = q.type !== 'tap';
+			send.hidden = q.type === 'choice' || q.type === 'tap' || buttonsScale;
+			numBox.classList.toggle('labelled', q.type === 'number' && q.display === 'scale');
 			if (q.type === 'choice') {
 				// One big button per option: a tap sends it; the chosen one stays marked, and another tap changes it.
 				choiceBox.replaceChildren(...(q.options || []).map((label, i) => {
@@ -187,23 +311,47 @@ const set = findSet(ACTIVE_SET)!;
 					return b;
 				}));
 			}
-			if (q.type === 'number') {
+			if (buttonsScale) {
+				const values: number[] = [];
+				for (let v = q.min!; v <= q.max! + 1e-9; v += q.step!) values.push(Number(v.toFixed(decimals(q))));
+				$('scale-buttons').style.gridTemplateColumns = `repeat(${values.length}, 1fr)`;
+				$('scale-buttons').replaceChildren(...values.map((v) => {
+					const b = document.createElement('button');
+					b.type = 'button'; b.className = 'choice scale'; b.textContent = String(v);
+					const end = v === values[0] ? q.labels?.[0] : v === values.at(-1) ? q.labels?.[1] : '';
+					if (end) b.setAttribute('aria-label', `${v}: ${end}`);
+					b.setAttribute('aria-pressed', String(previous !== null && Number(previous) === v));
+					b.addEventListener('click', () => sendAnswer(q, v));
+					return b;
+				}));
+				$('scale-left').textContent = q.labels?.[0] || String(q.min);
+				$('scale-right').textContent = q.labels?.[1] || String(q.max);
+			} else if (q.type === 'order') {
+				let order: number[] | null = null;
+				try { const p = JSON.parse(previous ?? 'null'); if (Array.isArray(p) && p.length === q.items?.length) order = p; } catch {}
+				drawOrder(q, order ?? shuffled(q));
+			} else if (q.type === 'tap') {
+				drawTap(q, previous);
+			} else if (q.type === 'number') {
 				const log = q.scale === 'log';
 				range.min = log ? '0' : String(q.min); range.max = log ? String(LOG_STEPS) : String(q.max); range.step = log ? '1' : String(q.step);
 				exact.min = String(q.min); exact.max = String(q.max); exact.step = String(q.step);
-				$('range-min').textContent = log ? `${q.min}${q.unit === '%' ? '%' : ''}` : fmt(q, q.min!);
-				$('range-max').textContent = fmt(q, q.max!);
+				$('range-min').textContent = q.display === 'scale' && q.labels?.[0] ? q.labels[0] : log ? `${q.min}${q.unit === '%' ? '%' : ''}` : fmt(q, q.min!);
+				$('range-max').textContent = q.display === 'scale' && q.labels?.[1] ? q.labels[1] : fmt(q, q.max!);
 				$('number-unit').textContent = q.unit || '';
 				const start = previous !== null ? Number(previous) : log ? 1 : Number((((q.min ?? 0) + (q.max ?? 0)) / 2).toFixed(decimals(q)));
 				setNumber(q, start, 'init');
-			} else {
+			} else if (q.type === 'text') {
 				text.maxLength = q.maxLength || 80;
 				text.value = q.multiple ? '' : previous ?? '';
 				count.textContent = `${[...text.value].length} of ${text.maxLength}`;
 			}
 			showMine(q);
-			if (q.type === 'choice') {
+			if (q.type === 'choice' || q.type === 'tap' || buttonsScale) {
 				if (previous !== null) status.textContent = 'Your answer is in. Tap another to change it.';
+			} else if (q.type === 'order') {
+				send.textContent = previous !== null ? 'Change my order' : 'Send my order';
+				if (previous !== null) status.textContent = 'Your order is in. You can change it and send again.';
 			} else if (q.multiple) {
 				send.textContent = 'Add';
 				if (added(q).length) status.textContent = 'Add as many as you like, one at a time.';
@@ -221,9 +369,11 @@ const set = findSet(ACTIVE_SET)!;
 		form.addEventListener('submit', async (e) => {
 			e.preventDefault();
 			const q = shown;
-			if (!q || sending || q.type === 'choice') return;
-			let value: number | string;
-			if (q.type === 'number') {
+			if (!q || sending || q.type === 'choice' || q.type === 'tap') return;
+			let value: number | string | number[];
+			if (q.type === 'order') {
+				value = orderNow();
+			} else if (q.type === 'number') {
 				value = numberValue;
 				if (!Number.isFinite(value) || value < (q.min ?? -Infinity) || value > (q.max ?? Infinity)) { status.textContent = `Please give a number from ${q.min} to ${q.max}.`; return; }
 			} else {
@@ -233,7 +383,7 @@ const set = findSet(ACTIVE_SET)!;
 			await sendAnswer(q, value);
 		});
 
-		async function sendAnswer(q: Q, value: number | string) {
+		async function sendAnswer(q: Q, value: number | string | number[]) {
 			if (sending) return;
 			sending = true; send.disabled = true; status.textContent = 'Sending…';
 			try {
@@ -245,6 +395,19 @@ const set = findSet(ACTIVE_SET)!;
 					showMine(q);
 					status.textContent = 'Added. Add another, or wait for the next question.';
 					text.focus();
+				} else if (res.ok && q.type === 'tap') {
+					put(sentKey(q.id), String(value));
+					markTap(value as number);
+					const r = q.regions?.[value as number];
+					status.textContent = `Thank you: ${r ? (r.label !== r.id ? `${r.id}, “${r.label}”` : r.id) : 'your answer'} is in. Tap another to change it.`;
+				} else if (res.ok && q.type === 'number' && scaleButtons(q)) {
+					put(sentKey(q.id), String(body.value ?? value));
+					$('scale-buttons').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.textContent === String(body.value ?? value))));
+					status.textContent = `Thank you: ${body.value ?? value} is in. Tap another to change it.`;
+				} else if (res.ok && q.type === 'order') {
+					put(sentKey(q.id), JSON.stringify(value));
+					send.textContent = 'Change my order';
+					status.textContent = 'Thank you: your order is in. You can change it and send again.';
 				} else if (res.ok && q.type === 'choice') {
 					put(sentKey(q.id), String(value));
 					if (q.id === TEAM_Q) { teamQ = q; drawTeam(); }
@@ -377,6 +540,31 @@ const set = findSet(ACTIVE_SET)!;
 		/* A very light colour still needs an edge on white. */
 		.choice.tone-own { box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25); }
 		.choice.tone-own[aria-pressed="true"] { box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25), 0 0 0 4px #fff, 0 0 0 7px #111; }
+		.hint { margin: 0; color: var(--muted); font-size: 0.95rem; }
+		#scale-buttons { display: grid; gap: 0.4rem; }
+		.choice.scale { min-height: 3.75rem; font-size: 1.5rem; padding: 0; }
+		#scale-box .ends { margin-top: 0.4rem; gap: 1rem; }
+		#scale-box .ends span:last-child, .labelled .ends span:last-child { text-align: right; }
+		#order-box { display: flex; flex-direction: column; gap: 0.6rem; }
+		#order-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; counter-reset: rank; }
+		#order-list li { counter-increment: rank; display: flex; align-items: center; gap: 0.5rem; background: #fff; border: 2px solid var(--blue); border-radius: 0.6rem; padding: 0.35rem 0.4rem 0.35rem 0.6rem; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
+		#order-list li::before { content: counter(rank); flex: none; width: 1.8rem; height: 1.8rem; border-radius: 50%; background: var(--blue); color: #fff; display: grid; place-items: center; font-size: 1rem; }
+		#order-list li.dragging { background: #eef6fb; box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18); cursor: grabbing; }
+		#order-list .grip { color: #8a8a8a; font-size: 1.2rem; }
+		#order-list .item { flex: 1; overflow-wrap: anywhere; }
+		.move { min-height: 2.75rem; min-width: 2.75rem; padding: 0; font-size: 1.3rem; background: #eef6fb; color: var(--blue); }
+		.move:disabled { opacity: 0.3; }
+		#tap-box { display: flex; flex-direction: column; gap: 0.75rem; }
+		#tap-figure { position: relative; line-height: 0; border-radius: 0.5rem; overflow: hidden; border: 1px solid #ddd; }
+		#tap-img { width: 100%; height: auto; display: block; }
+		#tap-svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+		#tap-svg .region { fill-opacity: 0.22; stroke-width: 3px; vector-effect: non-scaling-stroke; cursor: pointer; }
+		#tap-svg .region.picked { fill-opacity: 0.5; stroke: #111; stroke-width: 5px; }
+		#tap-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+		.tap-choice { display: flex; align-items: center; justify-content: center; gap: 0.6rem; padding: 0 0.6rem; }
+		.tap-choice .letter { font-size: 2rem; line-height: 1; }
+		.has-image .tap-choice { min-height: 3.5rem; }
+		.has-image .tap-choice .letter { font-size: 1.5rem; }
 		#status, #ask-status { min-height: 1.5em; margin: 0; }
 		#audience { display: flex; flex-direction: column; gap: 1rem; border-top: 2px solid #e5e5e5; padding-top: 1.25rem; }
 		#hand { background: #fff; color: var(--blue); border: 2px solid var(--blue); }

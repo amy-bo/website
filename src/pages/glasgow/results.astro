@@ -50,7 +50,7 @@ const set = findSet(ACTIVE_SET)!;
 	</main>
 
 	<script>
-		type Q = { id: string; type: 'number' | 'text' | 'choice'; prompt: string; min?: number; max?: number; scale?: 'linear' | 'log'; unit?: string; options?: string[]; colors?: (string | null)[] };
+		type Q = { id: string; type: 'number' | 'text' | 'choice' | 'order' | 'tap'; prompt: string; min?: number; max?: number; scale?: 'linear' | 'log'; unit?: string; options?: string[]; colors?: (string | null)[] };
 		const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 		const setId = $('app').dataset.set || '';
 		const api = (path: string) => `/api/glasgow/${path}${path.includes('?') ? '&' : '?'}set=${encodeURIComponent(setId)}`;
@@ -112,6 +112,13 @@ const set = findSet(ACTIVE_SET)!;
 			return { node: svg, status: `${values.length} ${values.length === 1 ? 'answer' : 'answers'}` };
 		}
 
+		// Put in order: the class's order, by each item's mean rank (1 = top).
+		function drawOrder(r: any) {
+			const list = el('ol', 'ranking');
+			for (const i of (r.ranking || []) as number[]) list.append(el('li', '', `${r.items?.[i] ?? ''}  (mean rank ${r.meanRank?.[i] ?? '–'})`));
+			return { node: list, status: `${r.count ?? 0} ${r.count === 1 ? 'answer' : 'answers'}` };
+		}
+
 		function drawText(_q: Q, r: any) {
 			const words: { text: string; n: number }[] = r.words || [], top = Math.max(1, ...words.map((w) => w.n));
 			const cloud = el('ul', 'cloud');
@@ -138,11 +145,11 @@ const set = findSet(ACTIVE_SET)!;
 					return;
 				}
 				const r = await (await fetch(api(`results?q=${encodeURIComponent(q.id)}`), { cache: 'no-store' })).json();
-				const key = JSON.stringify([q, r.count, r.counts, r.values, r.words]);
+				const key = JSON.stringify([q, r.count, r.counts, r.values, r.words, r.meanRank]);
 				if (key === lastDrawn) return;
 				lastDrawn = key;
 				$('q-prompt').textContent = q.prompt;
-				const out = q.type === 'choice' ? drawChoice(q, r) : q.type === 'number' ? drawNumber(q, r) : drawText(q, r);
+				const out = q.type === 'choice' || q.type === 'tap' ? drawChoice(q, r) : q.type === 'number' ? drawNumber(q, r) : q.type === 'order' ? drawOrder(r) : drawText(q, r);
 				$('chart').replaceChildren(out.node);
 				$('q-status').textContent = out.status;
 			} catch {
@@ -224,6 +231,7 @@ const set = findSet(ACTIVE_SET)!;
 		@media (prefers-reduced-motion: reduce) { .bar-fill { transition: none; } }
 		.dots { width: 100%; height: auto; font-family: inherit; }
 		.cloud { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; align-items: baseline; justify-content: center; line-height: 1.15; }
+		.ranking { margin: 0; padding-left: 2.2rem; font-size: 2rem; line-height: 1.5; }
 		/* The presenter's panel: small, at the foot, closed by default. */
 		#presenter { margin-top: auto; border-top: 2px solid #e5e5e5; padding-top: 1rem; font-size: 1rem; }
 		#presenter summary { cursor: pointer; color: var(--blue); }

@@ -1,5 +1,5 @@
 // Live lecture polling: validation, aggregation and the HTTP helpers, kept free of D1 so they can be unit-tested.
-import type { ChoiceQuestion, NumberQuestion, Question, TextQuestion } from './sets';
+import type { ChoiceQuestion, NumberQuestion, OrderQuestion, Question, TapQuestion, TextQuestion } from './sets';
 
 export const CORS = {
 	'access-control-allow-origin': '*',
@@ -39,6 +39,18 @@ export function checkAnswer(q: Question, value: unknown): Checked {
 	if (q.type === 'choice') {
 		const i = typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : NaN;
 		if (!Number.isInteger(i) || i < 0 || i >= q.options.length) return { ok: false, error: 'Please choose one of the options.' };
+		return { ok: true, num: i, text: null };
+	}
+	if (q.type === 'order') {
+		// The item indices in the student's order, first = top; every item exactly once. Stored as JSON text, "[2,0,1]".
+		if (!Array.isArray(value) || value.length !== q.items.length || !value.every((x) => Number.isInteger(x) && x >= 0 && x < q.items.length) || new Set(value).size !== value.length)
+			return { ok: false, error: 'Please put every item in order.' };
+		return { ok: true, num: null, text: JSON.stringify(value) };
+	}
+	if (q.type === 'tap') {
+		// A region's id ("A") or its index.
+		const i = typeof value === 'number' ? value : typeof value === 'string' ? q.regions.findIndex((r) => r.id.toUpperCase() === value.trim().toUpperCase()) : NaN;
+		if (!Number.isInteger(i) || i < 0 || i >= q.regions.length) return { ok: false, error: 'Please tap one of the parts of the picture.' };
 		return { ok: true, num: i, text: null };
 	}
 	if (typeof value !== 'string') return { ok: false, error: 'Please type an answer.' };
@@ -118,6 +130,64 @@ export function choicePicks(q: ChoiceQuestion, rows: { id: number; value_num: nu
 		.map((r) => ({ id: r.id, option: r.value_num, text: q.options[r.value_num], at: r.at, ...(r.team ? { team: r.team } : {}) }));
 }
 
+/** An order answer as stored ("[2,0,1]"), or null when it does not fit the question (edited since, say). */
+export function parseOrder(q: OrderQuestion, text: string | null | undefined): number[] | null {
+	if (typeof text !== 'string') return null;
+	let a: unknown;
+	try { a = JSON.parse(text); } catch { return null; }
+	const n = q.items.length;
+	return Array.isArray(a) && a.length === n && a.every((x) => Number.isInteger(x) && x >= 0 && x < n) && new Set(a).size === n ? (a as number[]) : null;
+}
+
+/** Kendall tau distance: how many pairs of items two orders put the other way round (0 = the same; n(n−1)/2 = reversed). */
+export function kendallDistance(a: number[], b: number[]) {
+	const pos = new Map(b.map((item, i) => [item, i]));
+	let d = 0;
+	for (let i = 0; i < a.length; i++) for (let j = i + 1; j < a.length; j++) if ((pos.get(a[i]) ?? 0) > (pos.get(a[j]) ?? 0)) d++;
+	return d;
+}
+
+const byTime = (a: { at: string; id: number }, b: { at: string; id: number }) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id - b.id);
+const withTeam = (team?: string | null) => (team ? { team } : {});
+
+/** Each item's mean rank (1 = top) over the orders given, in the items' order; null with no answers. */
+export function meanRanks(n: number, orders: number[][]) {
+	const sum = Array<number>(n).fill(0);
+	for (const o of orders) o.forEach((item, rank) => { sum[item] += rank + 1; });
+	return sum.map((t) => (orders.length ? round(t / orders.length) : null));
+}
+
+/**
+ * Totals for an order question. answers: each phone's order (oldest first) with its time and team; meanRank per item and
+ * ranking (item indices, best mean rank first). With correct (presenter only): each answer's distance from it, and
+ * scores, closest first, earliest on ties (scores[0] is the winner).
+ */
+export function orderResults(q: OrderQuestion, rows: { id: number; text: string; at: string; team?: string | null }[], correct?: number[] | null) {
+	const answers = rows.map((r) => ({ id: r.id, order: parseOrder(q, r.text), at: r.at, ...withTeam(r.team) }))
+		.filter((r): r is typeof r & { order: number[] } => !!r.order).sort(byTime);
+	const meanRank = meanRanks(q.items.length, answers.map((a) => a.order));
+	const ranking = q.items.map((_, i) => i).sort((a, b) => (meanRank[a] ?? 0) - (meanRank[b] ?? 0) || a - b);
+	const base = { type: 'order' as const, items: q.items, count: answers.length, meanRank, ranking: answers.length ? ranking : [] };
+	if (!correct) return { ...base, answers };
+	const scored = answers.map((a) => ({ ...a, distance: kendallDistance(a.order, correct) }));
+	const scores = [...scored].sort((a, b) => a.distance - b.distance || byTime(a, b));
+	return { ...base, answers: scored, correct, maxDistance: (q.items.length * (q.items.length - 1)) / 2, scores, winner: scores[0] ?? null };
+}
+
+/**
+ * Totals for a tap question, like a choice: counts per region (in the regions' order) and each pick, oldest first. With
+ * correct (presenter only): each pick says whether it was right, and winner is the first right one.
+ */
+export function tapResults(q: TapQuestion, rows: { id: number; value_num: number; at: string; team?: string | null }[], correct?: string[] | null) {
+	const counts = q.regions.map(() => 0);
+	const picks = rows.filter((r) => Number.isInteger(r.value_num) && r.value_num >= 0 && r.value_num < q.regions.length).sort(byTime)
+		.map((r) => ({ id: r.id, option: r.value_num, region: q.regions[r.value_num].id, text: q.regions[r.value_num].label, at: r.at, ...withTeam(r.team),
+			...(correct ? { correct: correct.includes(q.regions[r.value_num].id) } : {}) }));
+	for (const p of picks) counts[p.option]++;
+	const base = { type: 'tap' as const, regions: q.regions.map(({ id, label, color }) => ({ id, label, color })), options: q.regions.map((r) => r.label), colors: q.regions.map((r) => r.color), counts, count: picks.length, picks };
+	return correct ? { ...base, correct, winner: picks.find((p) => p.correct) ?? null } : base;
+}
+
 /** A presenter token check that takes the same time whatever the guess. */
 export function tokenMatches(given: string | null, expected: string | undefined) {
 	if (!expected || !given) return false;
@@ -139,9 +209,9 @@ export async function rateKey(ip: string, secret: string) {
  * the question (a choice question, one whole number ≥ 0 per option), otherwise null, so the live answers are used.
  */
 export function snapshotCounts(q: Question, counts: string | null | undefined): number[] | null {
-	if (q.type !== 'choice' || typeof counts !== 'string') return null;
+	if ((q.type !== 'choice' && q.type !== 'tap') || typeof counts !== 'string') return null;
 	let c: unknown;
 	try { c = JSON.parse(counts); } catch { return null; }
-	if (!Array.isArray(c) || c.length !== q.options.length || !c.every((n) => Number.isInteger(n) && n >= 0)) return null;
+	if (!Array.isArray(c) || c.length !== (q.type === 'choice' ? q.options.length : q.regions.length) || !c.every((n) => Number.isInteger(n) && n >= 0)) return null;
 	return c as number[];
 }
