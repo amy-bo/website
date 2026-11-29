@@ -58,6 +58,9 @@ const SCHEMA = [
 	// Pictures for "tap the picture" questions, uploaded by the presenter (POST /image) and served from amybo.org. The
 	// presenter's own slides, nothing about the audience, so they have no delete_after: DELETE /image/<name> removes one.
 	// Kept here rather than in the link pages' R2 bucket, whose sweep deletes every object no link page uses.
+	// The lecture the phones' header names (29 Nov: the set is the series, its logo said "Why?" for every lecture). Set by
+	// the deck when it opens (POST /lecture, presenter). Not personal.
+	`CREATE TABLE IF NOT EXISTS glasgow_lecture (set_id TEXT PRIMARY KEY, name TEXT NOT NULL, at TEXT NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS glasgow_images (name TEXT PRIMARY KEY, type TEXT NOT NULL, bytes BLOB NOT NULL, size INTEGER NOT NULL, at TEXT NOT NULL)`,
 ];
 const ready = new WeakMap<D1Database, Promise<unknown>>();
@@ -115,7 +118,8 @@ export async function getState(env: GlasgowEnv, setId: string | null) {
 	if (!set) return fail(404, 'No such question set.');
 	const c = await current(env, set);
 	const frozen = await frozenOf(env, set.id);
-	return json({ set: set.id, title: set.title, current: c.current, changedAt: c.changedAt, pollSeconds: set.pollSeconds,
+	const lec = await env.DB.prepare('SELECT name FROM glasgow_lecture WHERE set_id = ?').bind(set.id).first<{ name: string }>();
+	return json({ set: set.id, title: set.title, lecture: lec?.name ?? null, current: c.current, changedAt: c.changedAt, pollSeconds: set.pollSeconds,
 		questions: (await getQuestions(env, set)).map((q) => (frozen.has(q.id) ? { ...publicQuestion(q), frozen: true } : publicQuestion(q))) });
 }
 
@@ -491,4 +495,24 @@ export async function deleteImage(env: GlasgowEnv, request: Request, name: strin
 	const r = await env.DB.prepare('DELETE FROM glasgow_images WHERE name = ?').bind(name).run();
 	if (!r.meta.changes) return fail(404, 'No such picture.');
 	return json({ ok: true });
+}
+
+/** Longest lecture name the header shows. */
+export const LECTURE_MAX = 40;
+/** POST /lecture {set, lecture} (presenter): the lecture the phones' header names ("Ethics"); null or "" goes back to the set's own logo. */
+export async function postLecture(env: GlasgowEnv, request: Request) {
+	const denied = presenter(env, request);
+	if (denied) return denied;
+	await ensureSchema(env.DB);
+	let body: any;
+	try { body = await request.json(); } catch { return fail(400, 'Expected JSON.'); }
+	const set = findSet(typeof body?.set === 'string' ? body.set : null);
+	if (!set) return fail(404, 'No such question set.');
+	const raw = body?.lecture;
+	if (raw === null || raw === '') { await env.DB.prepare('DELETE FROM glasgow_lecture WHERE set_id = ?').bind(set.id).run(); return json({ ok: true, lecture: null }); }
+	if (typeof raw !== 'string') return fail(400, '"lecture" must be text (or null).');
+	const name = raw.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+	if (!name || [...name].length > LECTURE_MAX) return fail(400, `"lecture" must be 1 to ${LECTURE_MAX} characters.`);
+	await env.DB.prepare('INSERT INTO glasgow_lecture (set_id, name, at) VALUES (?, ?, ?) ON CONFLICT (set_id) DO UPDATE SET name = excluded.name, at = excluded.at').bind(set.id, name, now()).run();
+	return json({ ok: true, lecture: name });
 }

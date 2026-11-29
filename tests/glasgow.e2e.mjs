@@ -277,6 +277,13 @@ try {
 	for (const id of ['ord', 'tp', 'tp2', 'sc']) await call('DELETE', `/api/glasgow/questions/${id}`, undefined, presenter);
 	check('the picture can be deleted', (await fetch(BASE + up.url, { method: 'DELETE', headers: presenter })).status === 200 && (await fetch(BASE + up.url)).status === 404);
 
+	console.log('The lecture the header names');
+	check('setting it needs the token', (await call('POST', '/api/glasgow/lecture', { lecture: 'Ethics' })).status === 401);
+	r = await call('POST', '/api/glasgow/lecture', { lecture: 'Ethics' }, presenter);
+	check('the deck sets "Ethics": /state says so', r.status === 200 && (await call('GET', '/api/glasgow/state')).data.lecture === 'Ethics', JSON.stringify(r));
+	await call('POST', '/api/glasgow/lecture', { lecture: null }, presenter);
+	check('…and null clears it', (await call('GET', '/api/glasgow/state')).data.lecture === null);
+
 	console.log('Closing');
 	r = await call('POST', '/api/glasgow/current', { q: null }, presenter);
 	check('the presenter can show nothing', r.status === 200 && r.data.current === null && (await call('GET', '/api/glasgow/state')).data.current === null);

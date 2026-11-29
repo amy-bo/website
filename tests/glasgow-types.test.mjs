@@ -286,3 +286,19 @@ test('pictures: presenter-only upload, checked type and size, served from amybo.
 	assert.equal((await db.getImage(env, body.name)).status, 404);
 	assert.equal((await del(TOKEN)).status, 404);
 });
+
+test('the lecture the header names: presenter-only, tidied, in /state, cleared with null', async () => {
+	const env = await setup();
+	const post = (body, token) => call(env, db.postLecture, 'POST', '/lecture', { set: SET, ...body }, { token });
+	assert.equal((await state(env)).data.lecture, null, 'none until the deck says');
+	assert.equal((await post({ lecture: 'Ethics' }, null)).status, 401);
+	assert.equal((await post({ lecture: 'x'.repeat(41) }, TOKEN)).status, 400);
+	assert.equal((await post({ lecture: 42 }, TOKEN)).status, 400);
+	const r = await post({ lecture: '  Ethics \n' }, TOKEN);
+	assert.deepEqual([r.status, r.data.lecture], [200, 'Ethics']);
+	assert.equal((await state(env)).data.lecture, 'Ethics');
+	await post({ lecture: 'Culture' }, TOKEN);
+	assert.equal((await state(env)).data.lecture, 'Culture', 'the latest wins');
+	assert.equal((await post({ lecture: null }, TOKEN)).data.lecture, null);
+	assert.equal((await state(env)).data.lecture, null);
+});
