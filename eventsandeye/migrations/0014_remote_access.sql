@@ -45,6 +45,8 @@ CREATE INDEX IF NOT EXISTS remote_applications_created ON remote_applications (s
 
 -- The Glasgow course's Pi, so the form can offer it straight away. Its address, dates and Access application are set on
 -- the admin page (/admin/remote/). Inserted once; later edits on the admin page are kept.
+-- (Guarded since 29 Nov, so a re-run after 0015 renamed it adds nothing.)
 INSERT INTO remote_experiments (name, hostname, status, offered, created_at, updated_at)
-	VALUES ('Glasgow 2026', 'remote-glasgow.amybo.org', 'planned', 1, '2026-11-28T12:00:00Z', '2026-11-28T12:00:00Z')
+	SELECT 'Glasgow 2026', 'remote-glasgow.amybo.org', 'planned', 1, '2026-11-28T12:00:00Z', '2026-11-28T12:00:00Z'
+	WHERE NOT EXISTS (SELECT 1 FROM remote_experiments WHERE hostname IN ('remote-glasgow.amybo.org', 'remote.amybo.org'))
 	ON CONFLICT (hostname) DO NOTHING;

@@ -51,12 +51,13 @@ async function cf<T>(env: AccessEnv, method: string, path: string, body?: unknow
 	try {
 		data = await res.json();
 	} catch {}
-	if (!res.ok || data.success === false || data.result === undefined) {
+	// Reads and saves must return what Cloudflare holds; revocations and deletions may answer with no result.
+	if (!res.ok || data.success === false || (data.result === undefined && (method === 'GET' || method === 'PUT'))) {
 		const why = (data.errors ?? []).map((e) => `${e.message ?? ''}${e.code ? ` (${e.code})` : ''}`).filter(Boolean).join('; ');
 		const hint = res.status === 401 || res.status === 403 ? ' Check that CF_ACCESS_API_TOKEN has Access: Apps and Policies Edit for this account, and CF_ACCOUNT_ID.' : res.status === 404 ? ' Check the Access application id.' : '';
-		throw new AccessSyncError(`Cloudflare API ${method} ${path.replace(/\/[0-9a-f-]{20,}/g, '/…')} answered ${res.status}${why ? `: ${why}` : ''}.${hint}`);
+		throw new AccessSyncError(`Cloudflare API ${method} ${path.split('?')[0].replace(/\/[0-9a-f-]{20,}/g, '/…')} answered ${res.status}${why ? `: ${why}` : ''}.${hint}`);
 	}
-	return data.result;
+	return data.result as T;
 }
 
 /** The host names an Access application protects (its domain, self-hosted domains and destinations), lower case. */
@@ -136,4 +137,50 @@ export async function syncAccess(env: AccessEnv, appId: string, hostname: string
 	const want = [...emails].sort();
 	if (stored.length !== want.length || stored.some((x, i) => x !== want[i])) throw new AccessSyncError('Cloudflare saved a different list from the one sent: check the policy in the dashboard.');
 	return { emails: stored, others: otherRules(saved.include), policyName: String(saved.name ?? policy.name ?? '') };
+}
+
+/**
+ * Signs everyone out of the experiment's Access application (all its sessions end; the admins simply sign in again).
+ * Needs only the Apps and Policies permission the sync uses.
+ */
+export async function revokeAppSessions(env: AccessEnv, appId: string): Promise<void> {
+	if (!accessApiReady(env)) throw new AccessSyncError('CF_ACCESS_API_TOKEN and CF_ACCOUNT_ID are not set.');
+	await cf<unknown>(env, 'POST', `/access/apps/${encodeURIComponent(appId)}/revoke_tokens`);
+}
+
+export interface UserRemoval {
+	email: string;
+	/** Every Access session of this person ended (all applications). */
+	revoked: boolean;
+	/** Their entry in Zero Trust → Users (the seat list) deleted, or there was none. */
+	removed: boolean;
+	error?: string;
+}
+
+/**
+ * Ends a person's Access sessions and deletes them from Zero Trust's user list, so no address lingers in Cloudflare.
+ * Revoking needs "Access: Organizations, Identity Providers, and Groups Revoke" (or Edit); listing and deleting users
+ * needs "Access: Users Edit". Each step is tried on its own; what failed is reported, never thrown.
+ */
+export async function removeUser(env: AccessEnv, email: string): Promise<UserRemoval> {
+	const out: UserRemoval = { email, revoked: false, removed: false };
+	const errors: string[] = [];
+	try {
+		await cf<unknown>(env, 'POST', '/access/organizations/revoke_user', { email });
+		out.revoked = true;
+	} catch (e) {
+		errors.push(e instanceof Error ? e.message : String(e));
+	}
+	try {
+		const users = await cf<{ id?: string; email?: string }[]>(env, 'GET', `/access/users?email=${encodeURIComponent(email)}&per_page=50`);
+		const mine = (Array.isArray(users) ? users : []).filter((u) => u.id && (u.email ?? '').toLowerCase() === email.toLowerCase());
+		for (const u of mine) await cf<unknown>(env, 'DELETE', `/access/users/${encodeURIComponent(u.id!)}`);
+		out.removed = true;
+		// Deleting a user also ends their sessions and frees their seat.
+		if (mine.length) out.revoked = true;
+	} catch (e) {
+		errors.push(e instanceof Error ? e.message : String(e));
+	}
+	if (errors.length && !(out.revoked && out.removed)) out.error = errors.join(' ');
+	return out;
 }

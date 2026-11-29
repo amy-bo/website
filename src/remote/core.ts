@@ -43,9 +43,8 @@ export interface ApplicationRow {
 
 /** Days an unconfirmed application is kept (its confirm link's lifetime). */
 export const UNCONFIRMED_DAYS = 3;
-/** Days after the course's last day that its applications are deleted. */
-export const KEEP_AFTER_COURSE_DAYS = 30;
-/** Days an application is kept when its experiment has no end date set (or it named none). */
+/** Days an application is kept when it is linked to no experiment (it named none, and nobody assigned it). Applications
+ * for an experiment are deleted when the experiment ends: by the admin's End experiment, or the day after its last day. */
 export const KEEP_WITHOUT_COURSE_DAYS = 180;
 /** Confirmation emails one address can be sent before it is left alone (until the application lapses). */
 export const MAX_RESENDS = 3;
@@ -139,8 +138,7 @@ export const adminEmails = (env: { ADMIN_EMAILS?: string }) =>
 export function letsPeopleIn(exp: Pick<ExperimentRow, 'status' | 'ends_on'>, now = new Date()): boolean {
 	if (exp.status !== 'open') return false;
 	if (!exp.ends_on) return true;
-	const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
-	return today <= exp.ends_on;
+	return ukToday(now) <= exp.ends_on;
 }
 
 /**
@@ -164,10 +162,17 @@ export function parseList(json: string | null): string[] | null {
 	}
 }
 
-/** The date (YYYY-MM-DD) from which an application may be deleted, for the privacy notice and the admin page. */
-export function deleteFrom(app: Pick<ApplicationRow, 'status' | 'created_at'>, exp: Pick<ExperimentRow, 'ends_on'> | null): string {
+/**
+ * When an application is deleted at the latest, for the admin page: unconfirmed 3 days after applying; for an experiment,
+ * when it ends (the day after its last day, or sooner with End experiment); otherwise 180 days after applying.
+ */
+export function deleteFrom(app: Pick<ApplicationRow, 'status' | 'created_at'>, exp: Pick<ExperimentRow, 'ends_on'> | null, linked = !!exp): string {
 	const add = (iso: string, days: number) => new Date(Date.parse(iso) + days * 864e5).toISOString().slice(0, 10);
 	if (app.status === 'unconfirmed') return add(app.created_at, UNCONFIRMED_DAYS);
-	if (exp?.ends_on) return add(`${exp.ends_on}T00:00:00Z`, KEEP_AFTER_COURSE_DAYS + 1);
+	if (exp?.ends_on) return add(`${exp.ends_on}T00:00:00Z`, 1);
+	if (linked) return 'when the experiment ends';
 	return add(app.created_at, KEEP_WITHOUT_COURSE_DAYS);
 }
+
+/** UK date today, YYYY-MM-DD. */
+export const ukToday = (now = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);

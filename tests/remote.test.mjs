@@ -34,7 +34,7 @@ async function call(env, fn, body, method = 'POST') {
 const outbox = (env, to) => env.DB.raw.prepare('SELECT to_addr, subject, text_body FROM dev_outbox WHERE to_addr = ? ORDER BY id').all(to);
 const tokenIn = (text, purpose) => new RegExp(`/remote/${purpose}/\\?t=(\\S+)`).exec(text)?.[1];
 const row = (env, email) => env.DB.raw.prepare('SELECT * FROM remote_applications WHERE email = ?').get(email);
-const glasgow = (env) => env.DB.raw.prepare(`SELECT * FROM remote_experiments WHERE name = 'Glasgow 2026'`).get();
+const glasgow = (env) => env.DB.raw.prepare(`SELECT * FROM remote_experiments WHERE id = 1`).get();
 const form = (over = {}) => ({ name: 'Sam Student', email: 'sam@example.ac.uk', institution: 'University of Glasgow, Alternative Protein', experiment: 'other', experiment_other: 'Glasgow 2026', reason: 'To run the growth experiment from home.', consent: true, 'cf-turnstile-response': 'ok', ...over });
 
 /** Applies and confirms; returns the application row. */
@@ -46,7 +46,7 @@ async function confirmed(env, email = 'sam@example.ac.uk') {
 }
 
 /** A fake Cloudflare API holding one Access application with a reusable policy. */
-function fakeCloudflare({ hosts = ['remote-glasgow.amybo.org'], aud = 'pi-aud', policies, appCount = 1 } = {}) {
+function fakeCloudflare({ hosts = ['remote.amybo.org'], aud = 'pi-aud', policies, appCount = 1 } = {}) {
 	const state = {
 		calls: [],
 		policy: { id: 'pol-1', name: 'AMYBO remote: assigned people', decision: 'allow', reusable: true, app_count: appCount, uid: 'pol-1', created_at: 'x', updated_at: 'x',
@@ -62,6 +62,13 @@ function fakeCloudflare({ hosts = ['remote-glasgow.amybo.org'], aud = 'pi-aud', 
 		state.calls.push(`${init.method} ${path}`);
 		if (init.method === 'GET' && path === `/access/apps/${APP}`) return ok(app());
 		if (init.method === 'GET' && path === '/access/policies/pol-1') return ok(state.policy);
+		if (init.method === 'POST' && path === `/access/apps/${APP}/revoke_tokens`) { state.revokedApp = (state.revokedApp ?? 0) + 1; return ok(null); }
+		if (init.method === 'POST' && path === '/access/organizations/revoke_user') {
+			if (state.noRevokePermission) return new Response(JSON.stringify({ success: false, errors: [{ code: 10000, message: 'Authentication error' }] }), { status: 403 });
+			(state.revokedUsers ??= []).push(JSON.parse(init.body).email); return ok(true);
+		}
+		if (init.method === 'GET' && path === '/access/users') return ok((state.users ?? []).filter((x) => x.email === u.searchParams.get('email')));
+		if (init.method === 'DELETE' && path.startsWith('/access/users/')) { state.users = (state.users ?? []).filter((x) => x.id !== path.split('/').pop()); return ok({ id: path.split('/').pop() }); }
 		if (init.method === 'PUT' && path === '/access/policies/pol-1') {
 			const body = JSON.parse(init.body);
 			state.lastPut = body;
@@ -112,9 +119,11 @@ test('who is let in: the admins always; assigned people only while open and up t
 test('the migration is idempotent and offers the Glasgow course on the form', async () => {
 	const env = setup();
 	env.DB.raw.exec(readFileSync(new URL('0014_remote_access.sql', MIGRATIONS), 'utf8'));
+	env.DB.raw.exec(readFileSync(new URL('0015_remote_end_experiment.sql', MIGRATIONS), 'utf8'));
 	assert.equal(env.DB.raw.prepare('SELECT COUNT(*) AS n FROM remote_experiments').get().n, 1);
+	assert.equal(glasgow(env).hostname, 'remote.amybo.org', "renamed to Martin's names by 0015");
 	const r = await call(env, server.getExperiments, undefined, 'GET');
-	assert.deepEqual(r.data.experiments.map((e) => [e.name, e.status]), [['Glasgow 2026', 'planned']]);
+	assert.deepEqual(r.data.experiments.map((e) => [e.name, e.status]), [['AEP remote users', 'planned']]);
 	assert.ok(!('hostname' in r.data.experiments[0]), 'the public list does not give the Pi\'s address away');
 });
 
@@ -137,7 +146,8 @@ test('applying: a confirm email, double opt-in, the organisers told only once it
 	assert.equal(row(env, 'sam@example.ac.uk').status, 'pending');
 	const note = outbox(env, 'hello@amybo.org');
 	assert.equal(note.length, 1);
-	assert.match(note[0].text_body, /Sam Student \(University of Glasgow, Alternative Protein\) has applied for remote access, for Glasgow 2026/);
+	assert.match(note[0].text_body, /A new remote access application for AEP remote users is waiting/);
+	assert.doesNotMatch(note[0].text_body + note[0].subject, /Sam|sam@|Glasgow, Alternative|growth experiment/, 'no personal details in the organisers\' mailbox');
 	assert.equal((await call(env, server.postConfirm, { t })).data.already, true);
 	// Applying again with a confirmed address: the same answer, nothing sent, nothing changed.
 	assert.deepEqual((await call(env, server.postApply, form({ reason: 'changed' }))).data, { ok: true });
@@ -178,8 +188,9 @@ test('assigning without the Cloudflare API: the list to paste, and access links 
 	r = await call(env, server.postAdmin, { action: 'experiment.email_links', id: exp.id });
 	assert.equal(r.data.sent, 1);
 	const mail = outbox(env, 'sam@example.ac.uk').at(-1);
-	assert.match(mail.subject, /Your remote access: Glasgow 2026/);
-	assert.match(mail.text_body, /https:\/\/remote-glasgow\.amybo\.org\//);
+	assert.match(mail.subject, /Your remote access: AEP remote users/);
+	assert.match(mail.text_body, /https:\/\/remote\.amybo\.org\//);
+	assert.match(mail.text_body, /only for signing in/);
 	assert.ok(tokenIn(mail.text_body, 'withdraw'), 'with a withdraw link');
 	assert.equal((await call(env, server.postAdmin, { action: 'experiment.email_links', id: exp.id })).data.sent, 0, 'nobody is emailed twice');
 	// Unconfirmed applications cannot be assigned.
@@ -232,7 +243,7 @@ test('the sync refuses the admin pages\' application, an application for another
 	assert.match(r.data.access.error, /admin pages/);
 	fakeCloudflare({ hosts: ['other.amybo.org'] });
 	r = await call(env, server.postAdmin, { action: 'experiment.sync', id: exp.id });
-	assert.match(r.data.access.error, /protects other\.amybo\.org, not remote-glasgow\.amybo\.org/);
+	assert.match(r.data.access.error, /protects other\.amybo\.org, not remote\.amybo\.org/);
 	let cf = fakeCloudflare({ appCount: 3 });
 	r = await call(env, server.postAdmin, { action: 'experiment.sync', id: exp.id });
 	assert.match(r.data.access.error, /used by 3 applications/);
@@ -245,42 +256,125 @@ test('the sync refuses the admin pages\' application, an application for another
 	assert.equal(noAudit.data.access.mode, 'manual', 'without a valid account id nothing is sent');
 });
 
-test('deletion: unconfirmed after 3 days; the rest 30 days after the course ends; people taken off when it ends', async () => {
+const count = (env, sql = 'SELECT COUNT(*) AS n FROM remote_applications') => env.DB.raw.prepare(sql).get().n;
+const everything = (env) => JSON.stringify([env.DB.raw.prepare('SELECT * FROM remote_applications').all(), env.DB.raw.prepare('SELECT * FROM remote_experiments').all(), env.DB.raw.prepare('SELECT * FROM remote_experiment_records').all()]);
+
+test('End experiment: every application and address deleted, off the policy, signed out, out of Cloudflare; only counts kept', async () => {
+	const cf = fakeCloudflare();
+	const env = apiEnv();
+	const exp = glasgow(env);
+	await saveGlasgow(env, { access_app_id: APP });
+	for (const e of ['sam@example.ac.uk', 'two@example.org']) await call(env, server.postAdmin, { action: 'application.assign', id: (await confirmed(env, e)).id, experiment_id: exp.id });
+	await call(env, server.postAdmin, { action: 'application.reject', id: (await confirmed(env, 'no@example.org')).id });
+	env.DB.raw.prepare('UPDATE remote_applications SET wish_experiment_id = ? WHERE email = ?').run(exp.id, 'no@example.org');
+	await call(env, server.postApply, form({ email: 'waiting@example.org', experiment: String(exp.id) }));
+	await call(env, server.postApply, form({ email: 'elsewhere@example.org', name: 'Other Person', institution: 'Elsewhere', reason: 'Other' }));
+	cf.users = [{ id: 'u1', email: 'sam@example.ac.uk' }, { id: 'u2', email: 'two@example.org' }, { id: 'u0', email: 'hello@amybo.org' }];
+	assert.deepEqual(access.emailsOf(cf.policy.include), ['hello@amybo.org', 'sam@example.ac.uk', 'two@example.org']);
+
+	assert.equal((await call(env, server.postAdmin, { action: 'experiment.end', id: exp.id })).status, 400, 'needs the confirmation');
+	const r = await call(env, server.postAdmin, { action: 'experiment.end', id: exp.id, confirm: true });
+	assert.equal(r.status, 200);
+	assert.deepEqual(r.data.counts, { applications: 3, assigned: 2, rejected: 1, unconfirmed: 1 });
+	assert.equal(r.data.sessionsRevoked, true);
+	assert.deepEqual(r.data.steps, [], 'nothing left to do by hand');
+	assert.deepEqual(r.data.removeByHand, []);
+	// (1) the database: no address or personal detail of anyone in this experiment, only the counts.
+	const db = everything(env);
+	for (const x of ['sam@', 'two@', 'no@', 'waiting@', 'Sam Student', 'University of Glasgow', 'growth experiment']) assert.ok(!db.includes(x), `${x} is gone from the database`);
+	assert.equal(count(env), 1, 'an application linked to no experiment is not this experiment\'s');
+	assert.equal(row(env, 'elsewhere@example.org').status, 'unconfirmed');
+	assert.equal(glasgow(env).status, 'closed');
+	assert.equal(glasgow(env).offered, 0);
+	assert.equal(count(env, 'SELECT COUNT(*) AS n FROM remote_experiment_records'), 1);
+	// (2) the policy: only the admins. (3) signed out of the app, revoked and deleted as users; the admin kept.
+	assert.deepEqual(access.emailsOf(cf.policy.include), ['hello@amybo.org']);
+	assert.equal(cf.revokedApp, 1);
+	assert.deepEqual(cf.revokedUsers.sort(), ['sam@example.ac.uk', 'two@example.org']);
+	assert.deepEqual(cf.users, [{ id: 'u0', email: 'hello@amybo.org' }]);
+	assert.ok(!cf.calls.some((c) => c.includes('hello%40amybo.org')), 'the admin is never revoked or deleted');
+	// Closed: nobody can be assigned to it again until it is reopened.
+	await confirmed(env, 'late@example.org');
+	assert.equal((await call(env, server.postAdmin, { action: 'application.assign', id: row(env, 'late@example.org').id, experiment_id: exp.id })).status, 409);
+});
+
+test('End experiment without the API: the exact addresses to remove, shown once and not stored', async () => {
+	const env = setup();
+	const exp = glasgow(env);
+	await saveGlasgow(env);
+	await call(env, server.postAdmin, { action: 'application.assign', id: (await confirmed(env)).id, experiment_id: exp.id });
+	await call(env, server.postAdmin, { action: 'experiment.mark_synced', id: exp.id });
+	const r = await call(env, server.postAdmin, { action: 'experiment.end', id: exp.id, confirm: true });
+	assert.deepEqual(r.data.removeByHand, ['sam@example.ac.uk']);
+	assert.equal(r.data.sessionsRevoked, false);
+	assert.match(r.data.steps.join(' '), /set the Emails to only: hello@amybo\.org/);
+	assert.match(r.data.steps.join(' '), /My Team → Users/);
+	assert.match(r.data.steps.join(' '), /Revoke existing tokens/);
+	assert.ok(!everything(env).includes('sam@'), 'the address is only in the reply');
+});
+
+test('with the API, unassigning or withdrawing also signs the person out and removes them from Cloudflare', async () => {
+	const cf = fakeCloudflare();
+	const env = apiEnv();
+	const exp = glasgow(env);
+	await saveGlasgow(env, { access_app_id: APP });
+	const app = await confirmed(env);
+	await call(env, server.postAdmin, { action: 'application.assign', id: app.id, experiment_id: exp.id });
+	cf.users = [{ id: 'u1', email: 'sam@example.ac.uk' }];
+	const r = await call(env, server.postAdmin, { action: 'application.unassign', id: app.id });
+	assert.deepEqual(r.data.cloudflare, [{ email: 'sam@example.ac.uk', revoked: true, removed: true }]);
+	assert.deepEqual(cf.users, []);
+	// A token without the user permissions: the policy still updates, and what failed is said.
+	cf.noRevokePermission = true;
+	await call(env, server.postAdmin, { action: 'application.assign', id: app.id, experiment_id: exp.id });
+	const t = await call(env, server.postAdmin, { action: 'application.reject', id: app.id });
+	assert.deepEqual(access.emailsOf(cf.policy.include), ['hello@amybo.org']);
+	assert.equal(t.data.cloudflare[0].revoked, false);
+	assert.equal(t.data.cloudflare[0].removed, true);
+	assert.match(t.data.cloudflare[0].error, /403/);
+});
+
+test('deletion: experiments end by themselves the day after their last day (UK date); unconfirmed after 3 days; unlinked after 180', async () => {
 	const cf = fakeCloudflare();
 	const env = apiEnv();
 	const exp = glasgow(env);
 	await saveGlasgow(env, { access_app_id: APP, ends_on: '2026-12-18' });
-	const now = new Date('2026-12-10T12:00:00Z');
-	const app = await confirmed(env);
-	await call(env, server.postAdmin, { action: 'application.assign', id: app.id, experiment_id: exp.id });
+	await call(env, server.postAdmin, { action: 'application.assign', id: (await confirmed(env)).id, experiment_id: exp.id });
 	await call(env, server.postApply, form({ email: 'late@example.org' }));
 	env.DB.raw.prepare(`UPDATE remote_applications SET created_at = '2026-12-01T00:00:00Z' WHERE email = 'late@example.org'`).run();
 	await call(env, server.postApply, form({ email: 'nocourse@example.org' }));
 	env.DB.raw.prepare(`UPDATE remote_applications SET status = 'pending', wish_experiment_id = NULL, created_at = '2026-07-01T00:00:00Z' WHERE email = 'nocourse@example.org'`).run();
-	assert.equal(core.deleteFrom(row(env, 'sam@example.ac.uk'), glasgow(env)), '2027-01-18');
+	assert.equal(core.deleteFrom(row(env, 'sam@example.ac.uk'), glasgow(env)), '2026-12-19');
 
-	let r = await server.purge(env, now);
-	assert.equal(r.unconfirmed, 1, 'the unconfirmed one, 9 days old');
-	assert.equal(r.ended, 0, 'nothing is 180 days old yet, and the course has not ended');
+	let r = await server.purge(env, new Date('2026-12-10T12:00:00Z'));
+	assert.deepEqual([r.ended, r.unconfirmed, r.unlinked], [0, 1, 0]);
 	assert.ok(row(env, 'sam@example.ac.uk'));
-	assert.ok(row(env, 'nocourse@example.org'));
-
-	// The day after the last day: still kept, but no longer let in.
-	r = await server.purge(env, new Date('2026-12-19T12:00:00Z'));
-	assert.equal(r.synced, 1);
-	assert.deepEqual(access.emailsOf(cf.policy.include), ['hello@amybo.org']);
-	assert.ok(row(env, 'sam@example.ac.uk'));
-	r = await server.purge(env, new Date('2027-01-17T12:00:00Z'));
-	assert.equal(r.ended, 1, 'the application with no course, 180 days on');
-	assert.ok(row(env, 'sam@example.ac.uk'), 'kept until 30 days after the course');
-	r = await server.purge(env, new Date('2027-01-18T12:00:00Z'));
+	r = await server.purge(env, new Date('2026-12-18T23:30:00Z'));
+	assert.equal(r.ended, 0, 'still the 18th in London');
+	r = await server.purge(env, new Date('2026-12-19T00:30:00Z'));
 	assert.equal(r.ended, 1);
 	assert.equal(row(env, 'sam@example.ac.uk'), undefined);
-	assert.equal(env.DB.raw.prepare('SELECT COUNT(*) AS n FROM remote_applications').get().n, 0);
-	// Nothing left to change: no more calls.
-	const before = cf.calls.length;
-	await server.purge(env, new Date('2027-01-19T12:00:00Z'));
-	assert.equal(cf.calls.length, before);
+	assert.deepEqual(access.emailsOf(cf.policy.include), ['hello@amybo.org']);
+	assert.equal(env.DB.raw.prepare('SELECT ended_by FROM remote_experiment_records').get().ended_by, 'automatic');
+	// Nothing to do by hand, so no email to the organisers about it.
+	assert.equal(outbox(env, 'hello@amybo.org').filter((m) => /has ended/.test(m.subject)).length, 0);
+	assert.equal((await server.purge(env, new Date('2026-12-20T00:30:00Z'))).ended, 0, 'ended once');
+	assert.ok(row(env, 'nocourse@example.org'));
+	r = await server.purge(env, new Date('2026-12-29T12:00:00Z'));
+	assert.equal(r.unlinked, 1, 'the application linked to no experiment, 180 days on');
+	assert.equal(count(env), 0);
+});
+
+test('an automatic end without the API emails the organisers what to do, with no addresses in it', async () => {
+	const env = setup();
+	const exp = glasgow(env);
+	await saveGlasgow(env, { ends_on: '2026-12-18' });
+	await call(env, server.postAdmin, { action: 'application.assign', id: (await confirmed(env)).id, experiment_id: exp.id });
+	await server.purge(env, new Date('2026-12-19T12:00:00Z'));
+	const m = outbox(env, 'hello@amybo.org').find((x) => /has ended/.test(x.subject));
+	assert.ok(m);
+	assert.match(m.text_body, /1 person\(s\) to remove from Zero Trust/);
+	assert.doesNotMatch(m.text_body, /sam@/);
 });
 
 test('links in emails cannot be reused across purposes or with Events&I', async () => {
@@ -301,6 +395,6 @@ test('admin actions are checked', async () => {
 	assert.equal((await call(env, server.postAdmin, { action: 'experiment.save', name: 'Two', hostname: 'two.amybo.org', status: 'maybe' })).status, 400);
 	const r = await call(env, server.postAdmin, { action: 'experiment.save', name: 'Two', hostname: 'two.amybo.org', status: 'open', ends_on: '2027-01-31', offered: false });
 	assert.equal(r.status, 200);
-	assert.deepEqual((await call(env, server.getExperiments, undefined, 'GET')).data.experiments.map((e) => e.name), ['Glasgow 2026'], 'not offered on the form');
+	assert.deepEqual((await call(env, server.getExperiments, undefined, 'GET')).data.experiments.map((e) => e.name), ['AEP remote users'], 'not offered on the form');
 	assert.equal((await call(env, server.postAdmin, { action: 'application.assign', id: 'missing', experiment_id: exp.id })).status, 404);
 });

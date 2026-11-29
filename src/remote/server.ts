@@ -2,17 +2,21 @@
 // Routes in functions/api/remote/ (public) and functions/api/admin/remote/ and functions/admin/remote/ (behind Cloudflare
 // Access, with the admin JWT check in functions/api/admin/_middleware.ts and functions/admin/_middleware.ts).
 //
-// Privacy: an application holds the name, email, institution and course, the experiment wished for and why. Unconfirmed
-// applications are deleted after 3 days; the rest 30 days after the course they are for ends (180 days after applying when
-// no end date is set). The person can withdraw at any time from a link in every email, which deletes it straight away.
+// Privacy (Martin: "we'll only use their email addresses for login purposes and will delete them when we end the
+// experiment"): an application holds the name, email, institution and course, the experiment wished for and why. The email
+// address is used to sign in to the Pi (Cloudflare Access) and for the emails about the application. Ending an experiment
+// (the admin's End experiment, or automatically the day after its last day) deletes every application for it, takes the
+// addresses off the Access policy, signs those people out and deletes them from Zero Trust's user list; only anonymous
+// counts are kept (remote_experiment_records). Unconfirmed applications go after 3 days, ones linked to no experiment after
+// 180. The person can withdraw at any time from a link in every email, which deletes it straight away.
 import { sendEmail } from '../../eventsandeye/src/email';
 import { type Env as EventsEnv, isDev, notifyEmail, orgName, privacyUrl, siteUrl } from '../../eventsandeye/src/env';
 import { verifyTurnstile } from '../../eventsandeye/src/turnstile';
 import { base64url, base64urlDecode, cleanLine, escapeHtml, nowIso, randomToken } from '../../eventsandeye/src/util';
-import { accessApiReady, AccessSyncError, type AccessEnv, syncAccess } from './access';
+import { accessApiReady, AccessSyncError, type AccessEnv, removeUser, revokeAppSessions, syncAccess, type UserRemoval } from './access';
 import {
 	adminEmails, allowList, type ApplicationRow, checkAppId, checkApplication, checkDate, checkHostname, checkStatus, type ExperimentRow,
-	KEEP_AFTER_COURSE_DAYS, KEEP_WITHOUT_COURSE_DAYS, letsPeopleIn, MAX_NEW_PER_HOUR, MAX_RESENDS, parseList, RemoteError, sameList, UNCONFIRMED_DAYS,
+	KEEP_WITHOUT_COURSE_DAYS, letsPeopleIn, MAX_NEW_PER_HOUR, MAX_RESENDS, parseList, RemoteError, sameList, UNCONFIRMED_DAYS, ukToday,
 } from './core';
 
 export interface Env extends EventsEnv, AccessEnv {}
@@ -115,14 +119,16 @@ async function sendAccess(env: Env, app: Pick<ApplicationRow, 'id' | 'name' | 'e
 		`You now have access to the ${exp.name} electroPioreactor${exp.ends_on ? ` until the end of ${exp.ends_on}` : ''}.`,
 		`Open ${href} and sign in with this email address (${app.email}). Cloudflare, which guards the bioreactor for us, then emails you a one-time code: type it in, and you are in. Only the people assigned to this experiment can sign in.`,
 		'It controls real hardware with live cultures: please change only what your experiment needs, and tell us straight away if something looks wrong.',
+		'We use your email address only for signing in. When the experiment ends we delete it and your application, and remove you from Cloudflare\'s list of users.',
 	];
 	const after = footer(env, await pageUrl(env, 'withdraw', app.id));
 	await sendEmail(env, { to: app.email, subject: `Your remote access: ${exp.name}`, text: `${lines.join('\n\n')}\n\nOpen the bioreactor: ${href}\n\n${after.join('\n')}\n`, html: emailHtml(lines, { href, label: 'Open the bioreactor' }, after) });
 }
 
-async function notifyAdmins(env: Env, app: ApplicationRow, wish: string) {
-	const lines = [`${app.name} (${app.institution}) has applied for remote access${wish ? `, for ${wish}` : ''}.`, `Why: ${app.reason}`, `Assign or reject it on the admin page: ${siteUrl(env)}/admin/remote/`];
-	await sendEmail(env, { to: notifyEmail(env), subject: `Remote access application: ${app.name}`, text: `${lines.join('\n\n')}\n`, html: emailHtml(lines) });
+/** No name, address or reason in the organisers' mailbox: those stay on the admin page, and go when the experiment ends. */
+async function notifyAdmins(env: Env, wish: string) {
+	const lines = [`A new remote access application${wish ? ` for ${wish}` : ''} is waiting.`, `Assign or reject it on the admin page: ${siteUrl(env)}/admin/remote/`];
+	await sendEmail(env, { to: notifyEmail(env), subject: 'New remote access application', text: `${lines.join('\n\n')}\n`, html: emailHtml(lines) });
 }
 
 // ---------- reads ----------
@@ -243,7 +249,7 @@ export const postConfirm = handle(async ({ env, request }) => {
 	await env.DB.prepare(`UPDATE remote_applications SET status = 'pending', confirmed_at = ?, updated_at = ? WHERE id = ? AND status = 'unconfirmed'`).bind(now, now, app.id).run();
 	const wish = app.wish_experiment_id ? (await getExperiment(env, app.wish_experiment_id))?.name ?? '' : app.wish_text ?? '';
 	try {
-		await notifyAdmins(env, { ...app, status: 'pending' }, wish);
+		await notifyAdmins(env, wish);
 	} catch (e) {
 		// The application is confirmed and on the admin page either way.
 		console.error('remote: admin notification failed', e);
@@ -260,9 +266,10 @@ export const postWithdraw = handle(async ({ env, request }) => {
 	await env.DB.prepare('DELETE FROM remote_applications WHERE id = ?').bind(app.id).run();
 	if (app.experiment_id) {
 		const access = await refreshAccess(env, app.experiment_id);
+		if (app.status === 'approved') await signOut(env, [app.email]);
 		if (access && !access.inSync) {
 			// Cloudflare still lets them in until the policy is updated by hand: tell the organisers now.
-			const lines = [`${app.name} has withdrawn their remote access application, which has been deleted.`, `Their address is still in the Access policy until you update it: open ${siteUrl(env)}/admin/remote/ and follow the steps for that experiment.`];
+			const lines = ['Someone has withdrawn their remote access application, which has been deleted.', `Their address is still in the Access policy until you update it: open ${siteUrl(env)}/admin/remote/ and follow the steps for that experiment.`];
 			await sendEmail(env, { to: notifyEmail(env), subject: 'Remote access withdrawn: update the Access policy', text: `${lines.join('\n\n')}\n`, html: emailHtml(lines) }).catch((e) => console.error('remote: withdraw notification failed', e));
 		}
 	}
@@ -342,6 +349,7 @@ export const postAdmin = handle(async ({ env, request }) => {
 			if (app.status === 'unconfirmed') throw new RemoteError('That person has not confirmed their email address yet.', 409);
 			const exp = await getExperiment(env, num(b.experiment_id, 'experiment_id'));
 			if (!exp) throw new RemoteError('No such experiment.', 404);
+			if (exp.status === 'closed') throw new RemoteError('That experiment is closed: set it to planned or open first.', 409);
 			const moved = app.experiment_id !== exp.id;
 			await env.DB.prepare(`UPDATE remote_applications SET status = 'approved', experiment_id = ?, decided_at = ?, updated_at = ?${moved ? ', access_emailed_at = NULL' : ''} WHERE id = ?`).bind(exp.id, now, now, app.id).run();
 			if (moved && app.experiment_id) await refreshAccess(env, app.experiment_id);
@@ -360,31 +368,121 @@ export const postAdmin = handle(async ({ env, request }) => {
 				await env.DB.prepare(`UPDATE remote_applications SET status = ?, experiment_id = NULL, access_emailed_at = NULL, decided_at = ?, updated_at = ? WHERE id = ?`)
 					.bind(b.action === 'application.reject' ? 'rejected' : 'pending', now, now, app.id).run();
 			const access = app.experiment_id ? await refreshAccess(env, app.experiment_id) : null;
-			return { ok: true, access };
+			const cloudflare = app.status === 'approved' ? await signOut(env, [app.email]) : null;
+			return { ok: true, access, cloudflare };
+		}
+		case 'experiment.end': {
+			const id = num(b.id, 'id');
+			if (b.confirm !== true) throw new RemoteError('Confirm ending the experiment.', 400);
+			const r = await endExperiment(env, id, 'admin');
+			if (!r) throw new RemoteError('No such experiment.', 404);
+			return { ok: true, ...r };
 		}
 		default:
 			throw new RemoteError('Unknown action.');
 	}
 });
 
-// ---------- deletion (cron) ----------
+// ---------- ending an experiment, and deletion (cron) ----------
+
+/** People's addresses that are not the admins': only those are signed out and deleted in Cloudflare. */
+const notAdmins = (env: Env, emails: string[]) => {
+	const admins = new Set(adminEmails(env));
+	return [...new Set(emails.map((e) => e.toLowerCase()))].filter((e) => !admins.has(e));
+};
+
+/** Ends these people's Access sessions and deletes them from Zero Trust's user list, when the API is set up. */
+async function signOut(env: Env, emails: string[]): Promise<UserRemoval[] | null> {
+	const people = notAdmins(env, emails);
+	if (!accessApiReady(env) || !people.length) return null;
+	const out: UserRemoval[] = [];
+	for (const e of people) out.push(await removeUser(env, e));
+	return out;
+}
+
+export interface EndResult {
+	counts: { applications: number; assigned: number; rejected: number; unconfirmed: number };
+	access: AccessState | null;
+	/** Everyone's sessions for the Pi's Access application ended. */
+	sessionsRevoked: boolean;
+	/** Addresses Cloudflare still holds and the admin must remove by hand (shown once, never stored). */
+	removeByHand: string[];
+	/** What to do in Cloudflare by hand, if anything. */
+	steps: string[];
+}
 
 /**
- * Deletes unconfirmed applications after 3 days and the rest 30 days after their course ends (180 days after applying
- * without an end date), then brings every experiment's Access policy in line (the people of a course that has ended are
- * taken off). Run by the cron Worker.
+ * Ends an experiment: closes it; deletes every application for it (assigned, waiting, rejected or unconfirmed); keeps only
+ * anonymous counts; brings its Access policy down to the admins; signs everyone out of its Access application; and
+ * deletes the people who were let in from Zero Trust's user list. Whatever Cloudflare could not do is returned as steps,
+ * with the addresses to remove (from memory: they are already gone from the database).
+ */
+export async function endExperiment(env: Env, id: number, by: 'admin' | 'automatic', now = new Date()): Promise<EndResult | null> {
+	const exp = await getExperiment(env, id);
+	if (!exp) return null;
+	const apps = (await env.DB.prepare('SELECT * FROM remote_applications WHERE experiment_id = ?1 OR (experiment_id IS NULL AND wish_experiment_id = ?1)').bind(id).all<ApplicationRow>()).results;
+	const assigned = apps.filter((a) => a.status === 'approved' && a.experiment_id === id).map((a) => a.email);
+	// Whoever the policy may still hold: the assigned people, and anyone on the list last written to it.
+	const inCloudflare = notAdmins(env, [...assigned, ...(parseList(exp.synced_emails) ?? [])]);
+	const counts = {
+		applications: apps.filter((a) => a.status !== 'unconfirmed').length,
+		assigned: assigned.length,
+		rejected: apps.filter((a) => a.status === 'rejected').length,
+		unconfirmed: apps.filter((a) => a.status === 'unconfirmed').length,
+	};
+	const at = now.toISOString();
+	await env.DB.batch([
+		env.DB.prepare('DELETE FROM remote_applications WHERE experiment_id = ?1 OR (experiment_id IS NULL AND wish_experiment_id = ?1)').bind(id),
+		env.DB.prepare(`UPDATE remote_experiments SET status = 'closed', offered = 0, synced_emails = NULL, sync_error = NULL, updated_at = ? WHERE id = ?`).bind(at, id),
+		env.DB.prepare('INSERT INTO remote_experiment_records (experiment_id, ended_at, ended_by, applications, assigned, rejected, unconfirmed) VALUES (?,?,?,?,?,?,?)')
+			.bind(id, at, by, counts.applications, counts.assigned, counts.rejected, counts.unconfirmed),
+	]);
+	const access = await refreshAccess(env, id, now);
+	const steps: string[] = [];
+	let sessionsRevoked = false;
+	let removeByHand: string[] = [];
+	const admins = adminEmails(env).join(', ');
+	if (!access?.inSync) steps.push(`In Zero Trust → Access → Applications → the application for ${exp.hostname} → its "AMYBO remote" policy, set the Emails to only: ${admins}.`);
+	if (accessApiReady(env) && exp.access_app_id) {
+		try {
+			await revokeAppSessions(env, exp.access_app_id);
+			sessionsRevoked = true;
+		} catch (e) {
+			console.error('remote: revoking sessions failed', e instanceof Error ? e.message : e);
+		}
+		const removed = await signOut(env, inCloudflare) ?? [];
+		removeByHand = removed.filter((r) => !r.removed || !r.revoked).map((r) => r.email);
+		if (removeByHand.length) steps.push(`The API token could not remove these from Zero Trust → My Team → Users (it needs "Access: Users Edit" and "Access: Organizations, Identity Providers, and Groups Revoke"): open each, click Revoke sessions, then remove the user.`);
+	} else {
+		removeByHand = inCloudflare;
+		if (inCloudflare.length) steps.push('In Zero Trust → My Team → Users, open each of these people, click Revoke sessions, then remove the user.');
+	}
+	if (!sessionsRevoked) steps.push(`In Zero Trust → Access → Applications → the application for ${exp.hostname}, click Revoke existing tokens.`);
+	if (by === 'automatic' && steps.length) {
+		// No addresses in the email: they are deleted. The steps say where to look.
+		const lines = [`The experiment "${exp.name}" ended automatically after its last day: its ${counts.applications} application(s) have been deleted, and only the counts are kept.`, 'Still to do by hand in Cloudflare:', ...steps.map((x) => `• ${x.replace(/: [^:]*@.*$/, '.')}`), removeByHand.length ? `${removeByHand.length} person(s) to remove from Zero Trust → My Team → Users: those who signed in to ${exp.hostname}.` : ''].filter(Boolean);
+		await sendEmail(env, { to: notifyEmail(env), subject: `Remote access: ${exp.name} has ended`, text: `${lines.join('\n\n')}\n`, html: emailHtml(lines) }).catch((e) => console.error('remote: end notification failed', e));
+	}
+	return { counts, access, sessionsRevoked, removeByHand, steps };
+}
+
+/**
+ * Run by the cron Worker (hourly): ends every experiment whose last day has passed (so its applications and addresses go
+ * the day after, even if nobody presses End experiment), deletes unconfirmed applications after 3 days and those linked
+ * to no experiment after 180, then brings every experiment's Access policy in line.
  */
 export async function purge(env: Env, now = new Date()) {
 	const iso = (days: number) => new Date(now.getTime() - days * 864e5).toISOString();
-	const day = (days: number) => iso(days).slice(0, 10);
-	const has = await env.DB.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'remote_applications'`).first();
-	if (!has) return { unconfirmed: 0, ended: 0, synced: 0, failed: 0 };
+	const has = await env.DB.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'remote_experiment_records'`).first();
+	if (!has) return { ended: 0, unconfirmed: 0, unlinked: 0, synced: 0, failed: 0 };
+	let ended = 0;
+	const due = (await env.DB.prepare(
+		`SELECT id FROM remote_experiments e WHERE e.ends_on IS NOT NULL AND e.ends_on < ?1
+			AND (e.status != 'closed' OR EXISTS (SELECT 1 FROM remote_applications a WHERE a.experiment_id = e.id OR (a.experiment_id IS NULL AND a.wish_experiment_id = e.id)))`,
+	).bind(ukToday(now)).all<{ id: number }>()).results;
+	for (const d of due) if (await endExperiment(env, d.id, 'automatic', now)) ended++;
 	const a = await env.DB.prepare(`DELETE FROM remote_applications WHERE status = 'unconfirmed' AND created_at < ?`).bind(iso(UNCONFIRMED_DAYS)).run();
-	const b = await env.DB.prepare(
-		`DELETE FROM remote_applications WHERE status != 'unconfirmed' AND id IN (
-			SELECT a.id FROM remote_applications a LEFT JOIN remote_experiments e ON e.id = COALESCE(a.experiment_id, a.wish_experiment_id)
-			WHERE (e.ends_on IS NOT NULL AND e.ends_on < ?) OR (e.ends_on IS NULL AND a.created_at < ?))`,
-	).bind(day(KEEP_AFTER_COURSE_DAYS), iso(KEEP_WITHOUT_COURSE_DAYS)).run();
+	const b = await env.DB.prepare(`DELETE FROM remote_applications WHERE experiment_id IS NULL AND wish_experiment_id IS NULL AND created_at < ?`).bind(iso(KEEP_WITHOUT_COURSE_DAYS)).run();
 	let synced = 0, failed = 0;
 	const exps = (await env.DB.prepare('SELECT * FROM remote_experiments').all<ExperimentRow>()).results;
 	for (const exp of exps) {
@@ -399,5 +497,5 @@ export async function purge(env: Env, now = new Date()) {
 		if (r?.inSync) synced++;
 		else failed++;
 	}
-	return { unconfirmed: a.meta.changes ?? 0, ended: b.meta.changes ?? 0, synced, failed };
+	return { ended, unconfirmed: a.meta.changes ?? 0, unlinked: b.meta.changes ?? 0, synced, failed };
 }
