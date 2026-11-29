@@ -53,3 +53,10 @@ test('amy.bo/remote goes to the application page on the main site', async () => 
 		assert.equal(r.headers.get('location'), `https://amybo.org${p}`);
 	}
 });
+test('amy.bo/AEP02buildall plays the whole AEP0.2 build', async () => {
+	for (const p of ['/AEP02buildall', '/aep02buildall/']) {
+		const r = await get(p);
+		assert.equal(r.status, 301);
+		assert.equal(r.headers.get('location'), 'https://docs.electropioreactor.org/aep02/build-all/');
+	}
+});

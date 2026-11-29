@@ -20,6 +20,8 @@ const REDIRECTS = {
 	'/ep': 'https://amybo.org/docs/electropioreactor/',
 	'/electropioreactor': 'https://amybo.org/docs/electropioreactor/',
 	'/brand': 'https://github.com/amy-bo/branding',
+	// Every AEP0.2 build video, end to end (QR on the first training page).
+	'/aep02buildall': 'https://docs.electropioreactor.org/aep02/build-all/',
 };
 // Short links that may change (302).
 const TEMPORARY = {
