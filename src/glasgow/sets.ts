@@ -12,7 +12,8 @@ export interface NumberQuestion extends Reask { id: string; type: 'number'; prom
 export interface TextQuestion extends Reask { id: string; type: 'text'; prompt: string; maxLength: number; multiple?: boolean; maxPerDevice?: number }
 /** A few labelled choices, one tap each (Yes / No / Don't know); answers are stored as the option's index. */
 /** colors: optional, parallel to options, '#rrggbb' or null (null: the page's own colour for Yes / No / Don't know, else plain). */
-export interface ChoiceQuestion extends Reask { id: string; type: 'choice'; prompt: string; options: string[]; colors?: (string | null)[] }
+/** other: the phones also offer "Other…": a student types an option, which is added for everyone to vote on (glasgow_options). */
+export interface ChoiceQuestion extends Reask { id: string; type: 'choice'; prompt: string; options: string[]; colors?: (string | null)[]; other?: boolean }
 /** Put in order: 3 to 7 items, shown on each phone shuffled; the answer is the item indices, first = top. correct
  *  (optional, presenter-only: never in /state) is the right order, for scoring by Kendall tau distance. */
 export interface OrderQuestion extends Reask { id: string; type: 'order'; prompt: string; items: string[]; correct?: number[] }

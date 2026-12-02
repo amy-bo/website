@@ -41,6 +41,13 @@ const set = findSet(ACTIVE_SET)!;
 				<label class="exact" for="number-input">Or type it exactly <input id="number-input" type="number" inputmode="decimal" /><span id="number-unit"></span></label>
 			</div>
 			<div id="choice-box" hidden role="group" aria-labelledby="prompt"></div>
+			<div id="other-box" hidden>
+				<label for="other-input" class="vh">Your own option</label>
+				<div class="other-row">
+					<input id="other-input" type="text" maxlength="40" placeholder="Your own option" autocomplete="off" enterkeyhint="send" />
+					<button id="other-add" type="button">Add</button>
+				</div>
+			</div>
 			<div id="scale-box" hidden>
 				<div id="scale-buttons" role="group" aria-labelledby="prompt"></div>
 				<div class="ends" aria-hidden="true"><span id="scale-left"></span><span id="scale-right"></span></div>
@@ -85,7 +92,7 @@ const set = findSet(ACTIVE_SET)!;
 
 	<script>
 		type Region = { id: string; label: string; color: string; rect?: [number, number, number, number]; points?: [number, number][] };
-		type Q = { id: string; type: 'number' | 'text' | 'choice' | 'order' | 'tap'; options?: string[]; colors?: (string | null)[]; prompt: string; min?: number; max?: number; step?: number; scale?: 'linear' | 'log'; unit?: string; maxLength?: number; multiple?: boolean;
+		type Q = { id: string; type: 'number' | 'text' | 'choice' | 'order' | 'tap'; options?: string[]; colors?: (string | null)[]; other?: boolean; base?: number; hidden?: number[]; prompt: string; min?: number; max?: number; step?: number; scale?: 'linear' | 'log'; unit?: string; maxLength?: number; multiple?: boolean;
 			display?: 'scale'; labels?: [string, string]; items?: string[]; image?: string; alt?: string; regions?: Region[] };
 		type State = { set: string; current: string | null; pollSeconds: number; questions: Q[]; lecture?: string | null };
 		const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -128,8 +135,51 @@ const set = findSet(ACTIVE_SET)!;
 		const numBox = $('number-box'), range = $<HTMLInputElement>('number-range'), exact = $<HTMLInputElement>('number-input'), out = $<HTMLOutputElement>('number-out');
 		const choiceBox = $('choice-box'), scaleBox = $('scale-box'), orderBox = $('order-box'), orderList = $('order-list'), tapBox = $('tap-box');
 		const textBox = $('text-box'), text = $<HTMLInputElement>('text-input'), count = $('text-count'), send = $<HTMLButtonElement>('send');
+		const otherBox = $('other-box'), otherInput = $<HTMLInputElement>('other-input'), otherAdd = $<HTMLButtonElement>('other-add');
 		let shown: Q | null = null;
 		let sending = false;
+
+		// A choice question's buttons: one per option (an option the audience added but the presenter hid is never shown),
+		// each sending its index; with "other", a last "Other…" button that opens a box to type a new option. Redrawn when
+		// new options arrive, keeping the focus on the same option and leaving the Other box (and its text) alone.
+		function drawChoices(q: Q) {
+			const previous = get(sentKey(q.id));
+			const focused = document.activeElement instanceof HTMLElement && choiceBox.contains(document.activeElement) ? document.activeElement.dataset.i : undefined;
+			const hidden = new Set(q.hidden || []);
+			const buttons = (q.options || []).flatMap((label, i) => {
+				if (hidden.has(i)) return [];
+				const b = document.createElement('button');
+				b.type = 'button'; b.className = `choice ${choiceTone(label)}`; b.textContent = label; b.dataset.i = String(i);
+				const c = q.colors?.[i];
+				if (c && /^#[0-9a-fA-F]{6}$/.test(c)) { b.classList.add('tone-own'); b.style.background = c; b.style.color = inkFor(c); }
+				b.setAttribute('aria-pressed', String(previous === String(i)));
+				b.addEventListener('click', () => sendAnswer(q, i));
+				return [b];
+			});
+			if (q.other) {
+				const b = document.createElement('button');
+				b.type = 'button'; b.className = 'choice other'; b.textContent = 'Other…'; b.dataset.i = 'other';
+				b.setAttribute('aria-expanded', String(!otherBox.hidden)); b.setAttribute('aria-controls', 'other-box');
+				b.addEventListener('click', () => {
+					otherBox.hidden = !otherBox.hidden; b.setAttribute('aria-expanded', String(!otherBox.hidden));
+					if (!otherBox.hidden) otherInput.focus();
+				});
+				buttons.push(b);
+			}
+			choiceBox.replaceChildren(...buttons);
+			if (focused !== undefined) choiceBox.querySelector<HTMLElement>(`[data-i="${focused}"]`)?.focus({ preventScroll: true });
+		}
+		function sendOther() {
+			const q = shown;
+			if (!q || q.type !== 'choice' || !q.other) return;
+			const t = otherInput.value.replace(/\s+/g, ' ').trim();
+			if (!t) { status.textContent = 'Please type your option.'; otherInput.focus(); return; }
+			sendAnswer(q, { other: t });
+		}
+		otherAdd.addEventListener('click', sendOther);
+		otherInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); sendOther(); } });
+		// The same question with only its options changed (new ones added, or one hidden): everything but the options is equal.
+		const sameBut = (a: Q, b: Q) => JSON.stringify({ ...a, options: 0, hidden: 0, colors: 0 }) === JSON.stringify({ ...b, options: 0, hidden: 0, colors: 0 });
 
 		const decimals = (q: Q) => Math.max(0, -Math.floor(Math.log10(q.step || 1) + 1e-9));
 		// A log slider runs over log10 of the value; 0 sits at the slider's left end (0.01 %, say, is close enough to none).
@@ -323,7 +373,11 @@ const set = findSet(ACTIVE_SET)!;
 		function show(q: Q | null) {
 			// Redrawn only when the question changes, or the presenter edits it while it is showing.
 			if (shown && q && JSON.stringify(shown) === JSON.stringify(q)) return;
+			// New options for the question showing ("Other"): redraw the buttons only, keeping the focus, the status and any
+			// half-typed option.
+			if (shown && q && q.type === 'choice' && q.other && shown.type === 'choice' && sameBut(shown, q)) { shown = q; drawChoices(q); return; }
 			shown = q;
+			otherBox.hidden = true; otherInput.value = '';
 			status.textContent = '';
 			if (!q) { form.hidden = true; waiting.hidden = false; return; }
 			waiting.hidden = true; form.hidden = false;
@@ -336,15 +390,7 @@ const set = findSet(ACTIVE_SET)!;
 			numBox.classList.toggle('labelled', q.type === 'number' && q.display === 'scale');
 			if (q.type === 'choice') {
 				// One big button per option: a tap sends it; the chosen one stays marked, and another tap changes it.
-				choiceBox.replaceChildren(...(q.options || []).map((label, i) => {
-					const b = document.createElement('button');
-					b.type = 'button'; b.className = `choice ${choiceTone(label)}`; b.textContent = label;
-					const c = q.colors?.[i];
-					if (c && /^#[0-9a-fA-F]{6}$/.test(c)) { b.classList.add('tone-own'); b.style.background = c; b.style.color = inkFor(c); }
-					b.setAttribute('aria-pressed', String(previous === String(i)));
-					b.addEventListener('click', () => sendAnswer(q, i));
-					return b;
-				}));
+				drawChoices(q);
 			}
 			if (buttonsScale) {
 				const values: number[] = [];
@@ -418,7 +464,7 @@ const set = findSet(ACTIVE_SET)!;
 			await sendAnswer(q, value);
 		});
 
-		async function sendAnswer(q: Q, value: number | string | number[]) {
+		async function sendAnswer(q: Q, value: number | string | number[] | { other: string }) {
 			if (sending) return;
 			sending = true; send.disabled = true; status.textContent = 'Sending…';
 			try {
@@ -443,10 +489,24 @@ const set = findSet(ACTIVE_SET)!;
 					put(sentKey(q.id), JSON.stringify(value));
 					send.textContent = 'Change my order';
 					status.textContent = 'Thank you: your order is in. You can change it and send again.';
+				} else if (res.ok && q.type === 'choice' && typeof value === 'object' && !Array.isArray(value)) {
+					// "Other": the answer is the option's index, new or already there. Shown at once; the next /state confirms it.
+					const i = Number(body.value);
+					put(sentKey(q.id), String(i));
+					if (shown?.id === q.id && Number.isInteger(i) && i >= 0) {
+						const options = [...(shown.options || [])];
+						if (options[i] === undefined && i === options.length) { options[i] = String(body.option); shown = { ...shown, options }; }
+						drawChoices(shown);
+					}
+					otherInput.value = ''; otherBox.hidden = true;
+					choiceBox.querySelector('[data-i="other"]')?.setAttribute('aria-expanded', 'false');
+					choiceBox.querySelector<HTMLElement>(`[data-i="${i}"]`)?.focus({ preventScroll: true });
+					status.textContent = body.added ? `Thank you: “${body.option}” is added, with your vote. Tap another to change it.`
+						: `“${body.option}” was there already: your vote is in. Tap another to change it.`;
 				} else if (res.ok && q.type === 'choice') {
 					put(sentKey(q.id), String(value));
 					if (q.id === TEAM_Q) { teamQ = q; drawTeam(); }
-					choiceBox.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-pressed', String(i === value)));
+					choiceBox.querySelectorAll<HTMLElement>('button[data-i]').forEach((b) => { if (b.dataset.i !== 'other') b.setAttribute('aria-pressed', String(b.dataset.i === String(value))); });
 					status.textContent = `Thank you: “${q.options?.[value as number]}” is in. Tap another to change it.`;
 				} else if (res.ok) {
 					put(sentKey(q.id), String(body.value ?? value));
@@ -570,6 +630,11 @@ const set = findSet(ACTIVE_SET)!;
 		.choice { background: #fff; color: var(--blue); border: 2px solid var(--blue); font-size: 1.3rem; min-height: 3.5rem; }
 		.choice[aria-pressed="true"] { background: var(--blue); color: #fff; }
 		.choice[aria-pressed="true"]::after { content: ' ✓'; }
+		.choice.other { border-style: dashed; }
+		#other-box[hidden] { display: none; }
+		.other-row { display: flex; gap: 0.5rem; }
+		#other-input { flex: 1; min-width: 0; font: inherit; font-size: 1.2rem; padding: 0.75rem; border: 2px solid #8a8a8a; border-radius: 0.5rem; }
+		#other-add { padding: 0 1.25rem; }
 		/* Yes orange-red, No blue, Don't know grey, white text at 24px (large text, so 3:1 contrast is enough; all pass). */
 		.choice.tone-yes, .choice.tone-no, .choice.tone-dk, .choice.tone-own { color: #fff; border: 0; min-height: 4.5rem; font-size: 1.5rem; }
 		.choice.tone-yes { background: #e8590c; }

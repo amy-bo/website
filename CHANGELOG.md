@@ -2,6 +2,10 @@
 
 Done work on amybo.org, newest first. Open work is in [TODO.md](TODO.md).
 
+## 2026-12-02
+
+- [x] **Glasgow lecture: "Other" on choice polls** — a choice question with `"other": true` lets a student type their own option, which becomes a new choice everyone can vote on, live. New `glasgow_options` table (created on first use, purged at `deleteAfter`, cleared with the question's answers, never for frozen polls); `/state`, `/results`, re-ask compare and the moves matrix cover the added options; `POST hide {q, option}` hides one. Phone: an "Other…" button opening a text box, redrawn live without losing half-typed text. Tests in `tests/glasgow-other.test.mjs`.
+
 ## 2026-11-29
 
 - [x] **Glasgow lecture: tap questions look on the phone as they do on the lecture screen** — Martin: "Do the boxes round the items make it clearer or less clear. I think less clear … return so they see on their screen what we show here." On `/glasgow` a tap question now shows the picture in the middle with no boxes on it, the lettered buttons down both sides (each on the side of its part, top to bottom), and a line from each button to a dot on the part itself. Portrait and landscape (the buttons widen in landscape). A tap on a button or on the part still answers. Also `public/glasgow/aep02-leads.png` for the electrodes question. Checked at 390×844 and 844×390 with both Ethics tap questions.
