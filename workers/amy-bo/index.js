@@ -20,14 +20,14 @@ const REDIRECTS = {
 	'/ep': 'https://amybo.org/docs/electropioreactor/',
 	'/electropioreactor': 'https://amybo.org/docs/electropioreactor/',
 	'/brand': 'https://github.com/amy-bo/branding',
-	// Every AEP0.2 build video, end to end (QR on the first training page).
-	'/aep02buildall': 'https://docs.electropioreactor.org/aep02/build-all/',
 };
 // Short links that may change (302).
 const TEMPORARY = {
 	'/media': 'https://github.com/amy-bo/electroPioreactor/tree/main/Media',
 	// The next AMYBO Event; repoint it when the next one is announced.
 	'/event': 'https://amybo.org/events/2026-11-13-london/',
+	// AEP0.2 build videos (QR in the training): the build guide for now; repoint to the video playlist once it is up.
+	'/aep02buildall': 'https://docs.electropioreactor.org/AEP/',
 };
 
 /** Paths served from the Pages project, keeping the amy.bo address. */
