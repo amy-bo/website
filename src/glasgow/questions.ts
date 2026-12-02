@@ -113,6 +113,8 @@ function checkBody(id: string, prompt: string, body: any): Body {
 		if (tidy.some((o: string) => !o || [...o].length > 40)) return { ok: false, error: 'Each option must be text of 1 to 40 characters.' };
 		if (new Set(tidy.map((o: string) => o.toLowerCase())).size !== tidy.length) return { ok: false, error: 'The options must all be different.' };
 		const q: ChoiceQuestion = { id, type: 'choice', prompt, options: tidy };
+		if (body.other !== undefined && body.other !== null && typeof body.other !== 'boolean') return { ok: false, error: '"other" must be true or false.' };
+		if (body.other === true) q.other = true;
 		// Colours per option: kept only when there is one per option (null for "the default").
 		if (body.colors !== undefined && body.colors !== null) {
 			if (!Array.isArray(body.colors) || body.colors.some((c: unknown) => c !== null && (typeof c !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(c))))

@@ -215,3 +215,49 @@ export function snapshotCounts(q: Question, counts: string | null | undefined): 
 	if (!Array.isArray(c) || c.length !== (q.type === 'choice' ? q.options.length : q.regions.length) || !c.every((n) => Number.isInteger(n) && n >= 0)) return null;
 	return c as number[];
 }
+
+// ---- "Other": the audience adds its own options to a choice question ----
+
+/** Longest option a student may add. */
+export const OTHER_MAX = 40;
+/** Options the audience may add to one question, at most. */
+export const OTHER_CAP = 20;
+/** A student's own option, tidied (control characters to spaces, spaces collapsed, trimmed); null when not 1 to 40 characters. */
+export function tidyOption(value: unknown): string | null {
+	if (typeof value !== 'string') return null;
+	const text = value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+	return text && [...text].length <= OTHER_MAX ? text : null;
+}
+/** The key two options are compared by: the tidied text, case folded. */
+export const normOption = (text: string) => text.replace(/\s+/g, ' ').trim().toLocaleLowerCase('en-GB');
+
+/** One added option as stored: its words and whether the presenter (or the word filter) hid it. Rows in id order. */
+export type AddedOption = { text: string; hidden: number | boolean };
+/**
+ * A choice question as answered and counted: its own options followed by the audience's (in the order they were added),
+ * with other, base (how many are its own) and hidden (indices of hidden added options). A question without "other" is
+ * returned as it is.
+ */
+export type EffectiveChoice = ChoiceQuestion & { base?: number; hidden?: number[] };
+export function effectiveChoice(q: ChoiceQuestion, added: AddedOption[]): EffectiveChoice {
+	if (!q.other) return q;
+	const base = q.options.length;
+	const out: ChoiceQuestion & { base: number; hidden: number[] } = { ...q, options: [...q.options, ...added.map((a) => a.text)], base, hidden: added.flatMap((a, i) => (a.hidden ? [base + i] : [])) };
+	if (q.colors) out.colors = [...q.colors, ...added.map(() => null)];
+	return out;
+}
+
+export type OtherDecision = { ok: true; vote: number; text: string } | { ok: true; add: string } | { ok: false; error: string };
+/**
+ * What {other: text} means for a question whose effective options are given (base and added, hidden too): a vote for
+ * the option it matches (case-insensitively), else a new option, unless addedCount has reached the cap.
+ */
+export function decideOther(options: string[], addedCount: number, value: unknown): OtherDecision {
+	const text = tidyOption(value);
+	if (!text) return { ok: false, error: `Please type your option in 1 to ${OTHER_MAX} characters.` };
+	const key = normOption(text);
+	const i = options.findIndex((o) => normOption(o) === key);
+	if (i >= 0) return { ok: true, vote: i, text: options[i] };
+	if (addedCount >= OTHER_CAP) return { ok: false, error: 'There are enough options now: please vote for one of them.' };
+	return { ok: true, add: text };
+}

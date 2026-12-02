@@ -1,5 +1,5 @@
 // Live lecture polling: the D1 side, with its tables (created on first use).
-import { CORS, checkAnswer, checkTeam, choicePicks, choiceResults, DEVICE_RE, isBlocked, json, fail, meanRanks, numberResults, orderResults, parseOrder, rateKey, snapshotCounts, tapResults, textResults, tokenMatches } from './core';
+import { CORS, checkAnswer, decideOther, effectiveChoice, normOption, tidyOption, OTHER_CAP, OTHER_MAX, type AddedOption, type Checked as AnswerCheck, type EffectiveChoice, checkTeam, choicePicks, choiceResults, DEVICE_RE, isBlocked, json, fail, meanRanks, numberResults, orderResults, parseOrder, rateKey, snapshotCounts, tapResults, textResults, tokenMatches } from './core';
 import { findSet, type Question, type QuestionSet } from './sets';
 import { checkQuestion, publicQuestion, seedRows } from './questions';
 
@@ -62,6 +62,13 @@ const SCHEMA = [
 	// the deck when it opens (POST /lecture, presenter). Not personal.
 	`CREATE TABLE IF NOT EXISTS glasgow_lecture (set_id TEXT PRIMARY KEY, name TEXT NOT NULL, at TEXT NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS glasgow_images (name TEXT PRIMARY KEY, type TEXT NOT NULL, bytes BLOB NOT NULL, size INTEGER NOT NULL, at TEXT NOT NULL)`,
+	// "Other" (2 Dec): options the audience added to a choice question with "other": true. An added option's index is the
+	// question's own options' length plus its rank by id. norm (the tidied text, case folded) is unique per question, so
+	// two phones adding the same words at once make one option. device: who added it, never shown. Deleted at delete_after,
+	// and with the question's answers by /clear.
+	`CREATE TABLE IF NOT EXISTS glasgow_options (id INTEGER PRIMARY KEY, set_id TEXT NOT NULL, q TEXT NOT NULL, text TEXT NOT NULL, norm TEXT NOT NULL,
+		device TEXT NOT NULL, hidden INTEGER NOT NULL DEFAULT 0, at TEXT NOT NULL, delete_after TEXT NOT NULL, UNIQUE (set_id, q, norm))`,
+	`CREATE INDEX IF NOT EXISTS glasgow_options_expiry ON glasgow_options (delete_after)`,
 ];
 const ready = new WeakMap<D1Database, Promise<unknown>>();
 /** Once per Worker instance (per database binding); retried if it failed. */
@@ -107,6 +114,16 @@ export async function getQuestion(env: GlasgowEnv, set: QuestionSet, id: unknown
 	return typeof id === 'string' && id ? (await getQuestions(env, set)).find((q) => q.id === id) : undefined;
 }
 
+/** A question's added options ("other"), in id order. */
+async function addedOptions(env: GlasgowEnv, setId: string, q: string) {
+	return (await env.DB.prepare('SELECT text, hidden FROM glasgow_options WHERE set_id = ? AND q = ? ORDER BY id').bind(setId, q).all<AddedOption>()).results;
+}
+/** The question as answered and counted: a choice question with "other" gets its added options (core.ts, effectiveChoice). */
+export async function withAdded<T extends Question>(env: GlasgowEnv, setId: string, q: T): Promise<T> {
+	if (q.type !== 'choice' || !q.other || (q as { base?: number }).base !== undefined) return q;
+	return effectiveChoice(q, await addedOptions(env, setId, q.id)) as T;
+}
+
 async function current(env: GlasgowEnv, set: QuestionSet) {
 	const row = await env.DB.prepare('SELECT current, changed_at FROM glasgow_state WHERE set_id = ?').bind(set.id).first<{ current: string | null; changed_at: string }>();
 	return { current: row?.current ?? null, changedAt: row?.changed_at ?? null };
@@ -119,8 +136,16 @@ export async function getState(env: GlasgowEnv, setId: string | null) {
 	const c = await current(env, set);
 	const frozen = await frozenOf(env, set.id);
 	const lec = await env.DB.prepare('SELECT name FROM glasgow_lecture WHERE set_id = ?').bind(set.id).first<{ name: string }>();
+	const questions = await getQuestions(env, set);
+	// Added options for every "other" question, in one query (the phones poll this every couple of seconds).
+	const added = new Map<string, AddedOption[]>();
+	if (questions.some((q) => q.type === 'choice' && q.other)) {
+		const rows = (await env.DB.prepare('SELECT q, text, hidden FROM glasgow_options WHERE set_id = ? ORDER BY id').bind(set.id).all<AddedOption & { q: string }>()).results;
+		for (const r of rows) { const l = added.get(r.q) ?? []; l.push({ text: r.text, hidden: r.hidden }); added.set(r.q, l); }
+	}
+	const shown = (q: Question) => publicQuestion(q.type === 'choice' && q.other ? effectiveChoice(q, added.get(q.id) ?? []) : q);
 	return json({ set: set.id, title: set.title, lecture: lec?.name ?? null, current: c.current, changedAt: c.changedAt, pollSeconds: set.pollSeconds,
-		questions: (await getQuestions(env, set)).map((q) => (frozen.has(q.id) ? { ...publicQuestion(q), frozen: true } : publicQuestion(q))) });
+		questions: questions.map((q) => (frozen.has(q.id) ? { ...shown(q), frozen: true } : shown(q))) });
 }
 
 /** GET /results?q= (and &compare=1 for a re-ask). With a valid X-Presenter-Token, also the correct answers and scores. */
@@ -151,7 +176,9 @@ async function resultsOf(env: GlasgowEnv, set: QuestionSet, q: Question, frozen:
 			LEFT JOIN glasgow_answer_teams t ON t.answer_id = a.id
 			WHERE a.set_id = ? AND a.q = ? AND a.value_num IS NOT NULL AND a.blocked = 0 AND a.hidden = 0 ORDER BY a.updated_at ASC, a.id ASC LIMIT ?`).bind(set.id, q.id, MAX_TEXTS).all<{ id: number; value_num: number; at: string; team: string | null }>()).results;
 		if (q.type === 'tap') return { ...base, ...tapResults(q, pickRows, isPresenter ? q.correct ?? null : null) };
-		return { ...base, ...choiceResults(q, values), picks: choicePicks(q, pickRows) };
+		const eq: EffectiveChoice = await withAdded(env, set.id, q);
+		const other = eq.base !== undefined ? { other: true, base: eq.base, hidden: eq.hidden ?? [] } : {};
+		return { ...base, ...choiceResults(eq, values), ...other, picks: choicePicks(eq, pickRows) };
 	}
 	if (q.type === 'order') {
 		const rows = (await env.DB.prepare(`SELECT a.id, a.value_text AS text, a.updated_at AS at, t.team FROM glasgow_answers a
@@ -194,8 +221,11 @@ function aggregate(q: Question, rows: Row[]) {
  */
 async function compareResults(env: GlasgowEnv, set: QuestionSet, q: Question, frozen: Map<string, string | null>, isPresenter: boolean) {
 	if (!q.reaskOf) return fail(400, 'That question is not a re-ask: create it with "reaskOf": "<original id>".');
-	const orig = await getQuestion(env, set, q.reaskOf);
-	if (!orig) return fail(404, `The original question (${q.reaskOf}) is not there any more.`);
+	const found = await getQuestion(env, set, q.reaskOf);
+	if (!found) return fail(404, `The original question (${q.reaskOf}) is not there any more.`);
+	// Both with their added options, so the per-phone values and the moves matrix cover them.
+	const orig = await withAdded(env, set.id, found);
+	q = await withAdded(env, set.id, q);
 	const [before, after] = [await resultsOf(env, set, orig, frozen, isPresenter), await resultsOf(env, set, q, frozen, isPresenter)];
 	const beforeRestored = 'restored' in before && before.restored === true;
 	const rowsOf = async (id: string) => (await env.DB.prepare(`SELECT a.id, a.device, a.value_num, a.value_text, a.updated_at AS at, t.team FROM glasgow_answers a
@@ -248,7 +278,11 @@ export async function postAnswer(env: GlasgowEnv, request: Request) {
 	if (!q) return fail(404, 'No such question.');
 	const device = typeof body?.device === 'string' ? body.device : '';
 	if (!DEVICE_RE.test(device)) return fail(400, 'Missing or malformed device id.');
-	const checked = checkAnswer(q, body?.value);
+	// "Other": {other: "<text>"} adds an option (or votes for the one it matches); a plain index may be an added option too.
+	const eq = await withAdded(env, set.id, q);
+	const otherText = eq.type === 'choice' && eq.other && body?.value !== null && typeof body?.value === 'object' && !Array.isArray(body.value) ? body.value.other : undefined;
+	if (otherText !== undefined && !tidyOption(otherText)) return fail(400, `Please type your option in 1 to ${OTHER_MAX} characters.`);
+	let checked: AnswerCheck = otherText !== undefined ? { ok: true, num: null, text: null } : checkAnswer(eq, body?.value);
 	if (!checked.ok) return fail(400, checked.error);
 	if (new Date(set.deleteAfter).getTime() <= Date.now()) return fail(410, 'This lecture has finished.');
 	const c = await current(env, set);
@@ -256,6 +290,13 @@ export async function postAnswer(env: GlasgowEnv, request: Request) {
 	const ip = request.headers.get('cf-connecting-ip') || 'unknown';
 	const addr = await rateKey(ip, env.TOKEN_SECRET || '');
 	if (!(await underLimit(env, 'a:' + addr, PER_ADDRESS_PER_MINUTE)) || !(await underLimit(env, 'd:' + device, PER_DEVICE_PER_MINUTE))) return fail(429, 'Too many answers just now: please wait a minute.');
+	let other: { option: string; added: boolean } | null = null;
+	if (otherText !== undefined && eq.type === 'choice') {
+		const r = await addOther(env, set, eq, device, otherText);
+		if (!r.ok) return fail(400, r.error);
+		checked = { ok: true, num: r.index, text: null };
+		other = { option: r.option, added: r.added };
+	}
 	const blocked = checked.text !== null && isBlocked(checked.text) ? 1 : 0;
 	const team = checkTeam(body?.team);
 	const t = now();
@@ -277,7 +318,29 @@ export async function postAnswer(env: GlasgowEnv, request: Request) {
 		.bind(set.id, q.id, device, checked.num, checked.text, blocked, t, t, set.deleteAfter).run();
 	const row = await env.DB.prepare('SELECT id FROM glasgow_answers WHERE set_id = ? AND q = ? AND device = ?').bind(set.id, q.id, device).first<{ id: number }>();
 	if (row?.id) await setTeam(env, row.id, team, set.deleteAfter);
+	if (other) return json({ ok: true, q: q.id, value: checked.ok ? checked.num : null, option: other.option, added: other.added, id: row?.id ?? null, ...(team ? { team } : {}) });
 	return json({ ok: true, q: q.id, value: q.type === 'order' ? JSON.parse(checked.text!) : checked.num ?? checked.text, id: row?.id ?? null, ...(team ? { team } : {}) });
+}
+
+/**
+ * {other: text} for a choice question with "other": a vote for the option it matches (any case, hidden ones too), else a
+ * new added option (hidden at once when the word filter catches it). Two phones adding the same words at once make one
+ * option (UNIQUE norm); the cap is checked in the same statement as the insert.
+ */
+async function addOther(env: GlasgowEnv, set: QuestionSet, eq: Question & { type: 'choice' }, device: string, value: unknown) {
+	const base = (eq as { base?: number }).base ?? eq.options.length;
+	const d = decideOther(eq.options, eq.options.length - base, value);
+	if (!d.ok) return d;
+	if ('vote' in d) return { ok: true as const, index: d.vote, option: d.text, added: false };
+	const ins = await env.DB.prepare(`INSERT INTO glasgow_options (set_id, q, text, norm, device, hidden, at, delete_after)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM glasgow_options WHERE set_id = ? AND q = ?) < ?
+		ON CONFLICT (set_id, q, norm) DO NOTHING`)
+		.bind(set.id, eq.id, d.add, normOption(d.add), device, isBlocked(d.add) ? 1 : 0, now(), set.deleteAfter, set.id, eq.id, OTHER_CAP).run();
+	// Read back: another phone may have added the same words a moment ago (then this is a vote for it).
+	const rows = (await env.DB.prepare('SELECT text, norm FROM glasgow_options WHERE set_id = ? AND q = ? ORDER BY id').bind(set.id, eq.id).all<{ text: string; norm: string }>()).results;
+	const i = rows.findIndex((r: { norm: string }) => r.norm === normOption(d.add));
+	if (i < 0) return { ok: false as const, error: 'There are enough options now: please vote for one of them.' };
+	return { ok: true as const, index: base + i, option: rows[i].text, added: !!ins.meta.changes };
 }
 
 /** The answer's team: replaced by the latest send, and removed when an answer is changed from a phone with no team. */
@@ -317,6 +380,7 @@ export async function postHide(env: GlasgowEnv, request: Request) {
 	try { body = await request.json(); } catch { return fail(400, 'Expected JSON.'); }
 	const set = findSet(typeof body?.set === 'string' ? body.set : null);
 	if (!set) return fail(404, 'No such question set.');
+	if (body?.option !== undefined) return hideOption(env, set, body);
 	const id = Number(body?.id);
 	if (!Number.isInteger(id) || id <= 0) return fail(400, 'Missing answer id.');
 	const r = await env.DB.prepare('UPDATE glasgow_answers SET hidden = ? WHERE id = ? AND set_id = ? AND (? IS NULL OR q = ?)')
@@ -325,13 +389,26 @@ export async function postHide(env: GlasgowEnv, request: Request) {
 	return json({ ok: true });
 }
 
+/** POST /hide {q, option: <index>, hidden} (presenter): hide an option the audience added, or show it again. */
+async function hideOption(env: GlasgowEnv, set: QuestionSet, body: any) {
+	const q = await getQuestion(env, set, body?.q);
+	if (!q) return fail(404, 'No such question.');
+	const option = Number(body.option);
+	const base = q.type === 'choice' ? q.options.length : 0;
+	if (q.type !== 'choice' || !Number.isInteger(option) || option < base) return fail(400, 'Only options the audience added can be hidden.');
+	const row = await env.DB.prepare('SELECT id FROM glasgow_options WHERE set_id = ? AND q = ? ORDER BY id LIMIT 1 OFFSET ?').bind(set.id, q.id, option - base).first<{ id: number }>();
+	if (!row) return fail(404, 'No such option.');
+	await env.DB.prepare('UPDATE glasgow_options SET hidden = ? WHERE id = ?').bind(body?.hidden === false ? 0 : 1, row.id).run();
+	return json({ ok: true, q: q.id, option, hidden: body?.hidden !== false });
+}
+
 /** Retention: answers after their lecture's delete date, and rate-limit counts after an hour. Run by the cron Worker. */
 export async function purge(env: { DB: D1Database }) {
 	await ensureSchema(env.DB);
 	const a = await env.DB.prepare('DELETE FROM glasgow_answers WHERE delete_after <= ?').bind(now()).run();
 	const r = await env.DB.prepare('DELETE FROM glasgow_rate WHERE minute < ?').bind(Math.floor(Date.now() / 60000) - 60).run();
 	const t = now();
-	const audience = await env.DB.batch(['glasgow_questions', 'glasgow_hands', 'glasgow_hand_events', 'glasgow_answer_teams'].map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE delete_after <= ?`).bind(t)));
+	const audience = await env.DB.batch(['glasgow_questions', 'glasgow_hands', 'glasgow_hand_events', 'glasgow_answer_teams', 'glasgow_options'].map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE delete_after <= ?`).bind(t)));
 	return { answers: a.meta.changes, rate: r.meta.changes, audience: audience.reduce((n, x) => n + (x.meta.changes ?? 0), 0) };
 }
 
@@ -377,6 +454,7 @@ export async function deleteQuestion(env: GlasgowEnv, request: Request, id: stri
 		env.DB.prepare('DELETE FROM glasgow_qdefs WHERE set_id = ? AND id = ?').bind(set.id, id),
 		env.DB.prepare('DELETE FROM glasgow_answer_teams WHERE answer_id IN (SELECT id FROM glasgow_answers WHERE set_id = ? AND q = ?)').bind(set.id, id),
 		env.DB.prepare('DELETE FROM glasgow_answers WHERE set_id = ? AND q = ?').bind(set.id, id),
+		env.DB.prepare('DELETE FROM glasgow_options WHERE set_id = ? AND q = ?').bind(set.id, id),
 	]);
 	return json({ ok: true, answers: res[2].meta.changes ?? 0 });
 }
