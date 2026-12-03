@@ -1,0 +1,107 @@
+{
+ "kit": "AEP0.2",
+ "note": "Per clip: partsRevision of the kit's parts, and the video filmed for it. A clip plays its video by default only when video.filmedAtPartsRevision >= partsRevision. See README.md.",
+ "clips": {
+  "0.1": {
+   "partsRevision": 1,
+   "video": {
+    "src": "media/0.1/index.m3u8",
+    "filmedAtPartsRevision": 1,
+    "take": "take 12",
+    "duration": 117.36,
+    "poster": "media/0.1/poster.jpg"
+   }
+  },
+  "5.1": {
+   "partsRevision": 1,
+   "video": {
+    "src": "media/5.1/index.m3u8",
+    "filmedAtPartsRevision": 1,
+    "take": "take 3",
+    "duration": 46.12,
+    "poster": "media/5.1/poster.jpg"
+   }
+  },
+  "5.2": {
+   "partsRevision": 1,
+   "video": {
+    "src": "media/5.2/index.m3u8",
+    "filmedAtPartsRevision": 1,
+    "take": "take 4",
+    "duration": 274.84,
+    "poster": "media/5.2/poster.jpg"
+   }
+  },
+  "5.3": {
+   "partsRevision": 2,
+   "demonstration": true,
+   "video": {
+    "src": "media/5.3/index.m3u8",
+    "filmedAtPartsRevision": 1,
+    "take": "take 1",
+    "duration": 31.26,
+    "poster": "media/5.3/poster.jpg"
+   }
+  },
+  "5.4": {
+   "partsRevision": 1,
+   "video": {
+    "src": "media/5.4/index.m3u8",
+    "filmedAtPartsRevision": 1,
+    "take": "take 6",
+    "duration": 181.76,
+    "poster": "media/5.4/poster.jpg"
+   }
+  },
+  "5.5": {
+   "partsRevision": 1,
+   "video": {
+    "src": "media/5.5/index.m3u8",
+    "filmedAtPartsRevision": 1,
+    "take": "take 5",
+    "duration": 59.72,
+    "poster": "media/5.5/poster.jpg"
+   }
+  },
+  "5.6": {
+   "partsRevision": 1,
+   "video": {
+    "src": "media/5.6/index.m3u8",
+    "filmedAtPartsRevision": 1,
+    "take": "take 1",
+    "duration": 344.68,
+    "poster": "media/5.6/poster.jpg"
+   }
+  },
+  "5.7": {
+   "partsRevision": 1,
+   "video": {
+    "src": "media/5.7/index.m3u8",
+    "filmedAtPartsRevision": 1,
+    "take": "take 2",
+    "duration": 202.7,
+    "poster": "media/5.7/poster.jpg"
+   }
+  },
+  "5.8": {
+   "partsRevision": 1,
+   "video": {
+    "src": "media/5.8/index.m3u8",
+    "filmedAtPartsRevision": 1,
+    "take": "take 2",
+    "duration": 193.76,
+    "poster": "media/5.8/poster.jpg"
+   }
+  },
+  "6.1": {
+   "partsRevision": 1,
+   "video": {
+    "src": "media/6.1/index.m3u8",
+    "filmedAtPartsRevision": 1,
+    "take": "take 2",
+    "duration": 186.64,
+    "poster": "media/6.1/poster.jpg"
+   }
+  }
+ }
+}
