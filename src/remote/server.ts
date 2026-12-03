@@ -119,7 +119,8 @@ async function sendAccess(env: Env, app: Pick<ApplicationRow, 'id' | 'name' | 'e
 		`You now have access to the ${exp.name} electroPioreactor${exp.ends_on ? ` until the end of ${exp.ends_on}` : ''}.`,
 		`Open ${href} and sign in with this email address (${app.email}). Cloudflare, which guards the bioreactor for us, then emails you a one-time code: type it in, and you are in. Only the people assigned to this experiment can sign in.`,
 		'It controls real hardware with live cultures: please change only what your experiment needs, and tell us straight away if something looks wrong.',
-		'We use your email address only for signing in. When the experiment ends we delete it and your application, and remove you from Cloudflare\'s list of users.',
+		'We use your email address for signing in. When the experiment ends we delete it and your application, and remove you from Cloudflare\'s list of users.',
+		`While you use the bioreactor, Cloudflare logs your sign-ins (time, IP address and country) and the bioreactor's experiment log records each change you make under your email address (others using the same bioreactor can see that log), for safety and so we know who did what. Our copies are seen only by the organiser, and everything is deleted 30 days after the course's last day: ${privacyUrl(env)}#what-we-record-when-you-use-the-bioreactor`,
 	];
 	const after = footer(env, await pageUrl(env, 'withdraw', app.id));
 	await sendEmail(env, { to: app.email, subject: `Your remote access: ${exp.name}`, text: `${lines.join('\n\n')}\n\nOpen the bioreactor: ${href}\n\n${after.join('\n')}\n`, html: emailHtml(lines, { href, label: 'Open the bioreactor' }, after) });
@@ -469,12 +470,13 @@ export async function endExperiment(env: Env, id: number, by: 'admin' | 'automat
 /**
  * Run by the cron Worker (hourly): ends every experiment whose last day has passed (so its applications and addresses go
  * the day after, even if nobody presses End experiment), deletes unconfirmed applications after 3 days and those linked
- * to no experiment after 180, then brings every experiment's Access policy in line.
+ * to no experiment after 180, deletes action records 30 days after the last day, then brings every experiment's Access
+ * policy in line.
  */
 export async function purge(env: Env, now = new Date()) {
 	const iso = (days: number) => new Date(now.getTime() - days * 864e5).toISOString();
 	const has = await env.DB.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'remote_experiment_records'`).first();
-	if (!has) return { ended: 0, unconfirmed: 0, unlinked: 0, synced: 0, failed: 0 };
+	if (!has) return { ended: 0, unconfirmed: 0, unlinked: 0, synced: 0, failed: 0, actions: 0 };
 	let ended = 0;
 	const due = (await env.DB.prepare(
 		`SELECT id FROM remote_experiments e WHERE e.ends_on IS NOT NULL AND e.ends_on < ?1
@@ -483,6 +485,16 @@ export async function purge(env: Env, now = new Date()) {
 	for (const d of due) if (await endExperiment(env, d.id, 'automatic', now)) ended++;
 	const a = await env.DB.prepare(`DELETE FROM remote_applications WHERE status = 'unconfirmed' AND created_at < ?`).bind(iso(UNCONFIRMED_DAYS)).run();
 	const b = await env.DB.prepare(`DELETE FROM remote_applications WHERE experiment_id IS NULL AND wish_experiment_id IS NULL AND created_at < ?`).bind(iso(KEEP_WITHOUT_COURSE_DAYS)).run();
+	// Action records (who changed what on a Pi): kept 30 days after the experiment's last day, so they outlast the
+	// applications (deleted the day after it) long enough for any follow-up; records for no known Pi go after 180 days.
+	let actions = 0;
+	const hasActions = await env.DB.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'remote_actions'`).first();
+	if (hasActions) {
+		const keepFrom = new Date(now.getTime() - 30 * 864e5).toISOString().slice(0, 10);
+		const c = await env.DB.prepare(`DELETE FROM remote_actions WHERE hostname IN (SELECT lower(hostname) FROM remote_experiments WHERE ends_on IS NOT NULL AND ends_on < ?)`).bind(keepFrom).run();
+		const o = await env.DB.prepare(`DELETE FROM remote_actions WHERE hostname NOT IN (SELECT lower(hostname) FROM remote_experiments) AND at < ?`).bind(iso(KEEP_WITHOUT_COURSE_DAYS)).run();
+		actions = (c.meta.changes ?? 0) + (o.meta.changes ?? 0);
+	}
 	let synced = 0, failed = 0;
 	const exps = (await env.DB.prepare('SELECT * FROM remote_experiments').all<ExperimentRow>()).results;
 	for (const exp of exps) {
@@ -497,5 +509,5 @@ export async function purge(env: Env, now = new Date()) {
 		if (r?.inSync) synced++;
 		else failed++;
 	}
-	return { ended, unconfirmed: a.meta.changes ?? 0, unlinked: b.meta.changes ?? 0, synced, failed };
+	return { ended, unconfirmed: a.meta.changes ?? 0, unlinked: b.meta.changes ?? 0, synced, failed, actions };
 }

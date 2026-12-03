@@ -18,7 +18,7 @@ if (!siteKey) throw new Error('Set PUBLIC_TURNSTILE_SITE_KEY for production buil
 	<div class="field">
 		<label for="remote-email">Email <span aria-hidden="true">*</span></label>
 		<input id="remote-email" name="email" type="email" autocomplete="email" required maxlength="254" aria-describedby="remote-email-help" />
-		<p class="help" id="remote-email-help">This is your login for the bioreactor (we use it for nothing else), so use one you can read during the course. It is deleted when the experiment ends.</p>
+		<p class="help" id="remote-email-help">This is your login for the bioreactor, so use one you can read during the course. The changes you make there are logged under it.</p>
 	</div>
 	<div class="field">
 		<label for="remote-institution">Institution and course <span aria-hidden="true">*</span></label>
@@ -46,7 +46,7 @@ if (!siteKey) throw new Error('Set PUBLIC_TURNSTILE_SITE_KEY for production buil
 	<div class="field">
 		<label class="choice">
 			<input type="checkbox" name="consent" id="remote-consent" required />
-			<span>I agree that AMYBO (andeye Ltd) may use these details to decide on my application, and my email address only to let me sign in to the experiment I am assigned to (Cloudflare emails me a code each time) and to email me about it. Everything, my email address included, is deleted when the experiment ends, as in the <a href={privacyHref}>privacy notice</a>. <span aria-hidden="true">*</span></span>
+			<span>I agree that AMYBO (andeye Ltd) may use these details to decide on my application, and my email address to let me sign in to the experiment I am assigned to (Cloudflare emails me a code each time) and to email me about it. I understand that my sign-ins (time, IP address, country) and the changes I make on the bioreactor are logged under my email address (the bioreactor's log is visible to others using it), and deleted 30 days after the course ends. My application is deleted when the experiment ends, as in the <a href={privacyHref}>privacy notice</a>. <span aria-hidden="true">*</span></span>
 		</label>
 	</div>
 	<div class="cf-turnstile" data-sitekey={siteKey} data-action="amybo-remote-apply" data-response-field-name="cf-turnstile-response"></div>

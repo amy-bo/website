@@ -41,7 +41,7 @@ interface App {
 
 export class AccessSyncError extends Error {}
 
-async function cf<T>(env: AccessEnv, method: string, path: string, body?: unknown): Promise<T> {
+export async function cf<T>(env: AccessEnv, method: string, path: string, body?: unknown): Promise<T> {
 	const res = await fetch(`${API}/accounts/${env.CF_ACCOUNT_ID!.trim()}${path}`, {
 		method,
 		headers: { authorization: `Bearer ${env.CF_ACCESS_API_TOKEN!.trim()}`, ...(body ? { 'content-type': 'application/json' } : {}) },

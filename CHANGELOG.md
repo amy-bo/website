@@ -2,6 +2,15 @@
 
 Done work on amybo.org, newest first. Open work is in [TODO.md](TODO.md).
 
+## 2026-12-03
+
+- [x] **Remote access: who signed in, and what they changed** — Martin: "changes made in the Pioreactor UI must show in the logs as made by his username", a private record of emails and login times visible only to him, and a clear privacy notice.
+  - `POST /api/remote/actions`: each Pi's audit proxy sends one record per state-changing request (email from the verified Cloudflare Access JWT, time, method, path, a summary such as "set Electrolysis Power to 3.5 on mn01"). Bearer token; only its SHA-256 is in `wrangler.toml` (`REMOTE_AUDIT_TOKEN_SHA256`). Only known Pi host names; up to 50 per call. Every answer (and an empty `{actions: [], hostname}` ping) returns the experiment's `ends_on`, so the Pi deletes its own attribution log entries 30 days after it. Migration 0016 (`remote_actions`).
+  - `/admin/remote/activity/` (admins only, linked from /admin/remote/): per experiment, one row per person with their name from the application, their sign-ins to that Pi from Cloudflare Access's authentication log (time, IP, country), their last Cloudflare sign-in, and their last change; then the latest 200 changes. Cards at phone width. Missing secrets or token permissions are named on the page ("Access: Audit Logs Read" for the log).
+  - Retention: the cron Worker deletes action records 30 days after the experiment's last day (records for no known Pi after 180 days). Ending an experiment still deletes the applications at once.
+  - Privacy notice: new "What we record when you use the bioreactor" (marked as a draft for Martin's approval): what, why (safety, attribution, course admin), who sees it, how long, controller and contact. Summary on /remote, the consent text and the access email updated to match. The Cloudflare Access login page's footer now reads "How AMYBO uses your sign-in data: amybo.org/privacy" (set through the API).
+  - The /admin/remote/ applications table scrolls inside its own box at phone width. Tests: `tests/remote-activity.test.mjs` (4).
+
 ## 2026-11-29
 
 - [x] **Glasgow lecture: tap questions look on the phone as they do on the lecture screen** — Martin: "Do the boxes round the items make it clearer or less clear. I think less clear … return so they see on their screen what we show here." On `/glasgow` a tap question now shows the picture in the middle with no boxes on it, the lettered buttons down both sides (each on the side of its part, top to bottom), and a line from each button to a dot on the part itself. Portrait and landscape (the buttons widen in landscape). A tap on a button or on the part still answers. Also `public/glasgow/aep02-leads.png` for the electrodes question. Checked at 390×844 and 844×390 with both Ethics tap questions.

@@ -190,7 +190,8 @@ test('assigning without the Cloudflare API: the list to paste, and access links 
 	const mail = outbox(env, 'sam@example.ac.uk').at(-1);
 	assert.match(mail.subject, /Your remote access: AEP remote users/);
 	assert.match(mail.text_body, /https:\/\/remote\.amybo\.org\//);
-	assert.match(mail.text_body, /only for signing in/);
+	assert.match(mail.text_body, /for signing in/);
+	assert.match(mail.text_body, /records each change you make under your email address/);
 	assert.ok(tokenIn(mail.text_body, 'withdraw'), 'with a withdraw link');
 	assert.equal((await call(env, server.postAdmin, { action: 'experiment.email_links', id: exp.id })).data.sent, 0, 'nobody is emailed twice');
 	// Unconfirmed applications cannot be assigned.
