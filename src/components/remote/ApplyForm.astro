@@ -1,101 +1,187 @@
 ---
-// The amybo.org/remote application form. Spam protection as on the registration form: a honeypot field, Cloudflare
-// Turnstile (its own action, so a token solved for another form is refused) and a floor on the reply time.
+// amybo.org/remote (and amy.bo/remote?CODE): sign up for remote access, and get back in.
+// - With a class code (from the link): signing up is immediate, then on to the bioreactor's sign-in.
+// - Without one: an application the organiser approves by hand (confirmation email first).
+// - "Remember this browser" is the person's own choice: one first-party cookie, after which /remote goes straight to
+//   the bioreactor (functions/remote/_middleware.ts). Without it, "I signed up without cookie consent" shows the sign-in step.
+// The wording here is a DRAFT for Martin's approval (3 Dec 2026).
+// Spam protection: a honeypot field and Cloudflare Turnstile (its own action); wrong class codes are rate-limited.
 interface Props { contactHref: string; privacyHref?: string }
-const { contactHref, privacyHref = '/privacy/' } = Astro.props;
+const { contactHref, privacyHref = '/privacy/#what-we-record-when-you-use-the-bioreactor' } = Astro.props;
 // As in eventsandeye/astro/RsvpForm.astro: a test build takes Cloudflare's test key, a production build needs the real one.
 const TEST_KEY = '1x00000000000000000000AA';
 if (import.meta.env.PUBLIC_TURNSTILE_ALLOW_TEST_KEY === 'true' && typeof process !== 'undefined' && process.env.CF_PAGES === '1') throw new Error('PUBLIC_TURNSTILE_ALLOW_TEST_KEY is for local test builds only: remove it from this Cloudflare Pages build.');
 const siteKey = import.meta.env.PUBLIC_TURNSTILE_ALLOW_TEST_KEY === 'true' ? TEST_KEY : import.meta.env.PUBLIC_TURNSTILE_SITE_KEY || (import.meta.env.DEV ? TEST_KEY : undefined);
 if (!siteKey) throw new Error('Set PUBLIC_TURNSTILE_SITE_KEY for production builds (or PUBLIC_TURNSTILE_ALLOW_TEST_KEY=true for local test builds).');
 ---
-<form class="apply not-content" id="remote-form" data-contact={contactHref} method="post" novalidate>
-	<noscript><p class="help">Applying needs JavaScript. Please turn it on, or <a href={contactHref}>contact us</a>.</p></noscript>
-	<div class="field">
-		<label for="remote-name">Name <span aria-hidden="true">*</span></label>
-		<input id="remote-name" name="name" type="text" autocomplete="name" required maxlength="120" />
+<div class="remote not-content" id="remote-box" data-contact={contactHref}>
+	<div class="panel" id="remote-remembered" hidden>
+		<p><strong>This browser is remembered</strong>, so amy.bo/remote takes it straight to the bioreactor.</p>
+		<p class="row"><a class="submit" id="remote-remembered-open" href="/remote/">Open the bioreactor</a> <button type="button" class="plain" id="remote-forget">Forget this browser</button></p>
 	</div>
-	<div class="field">
-		<label for="remote-email">Email <span aria-hidden="true">*</span></label>
-		<input id="remote-email" name="email" type="email" autocomplete="email" required maxlength="254" aria-describedby="remote-email-help" />
-		<p class="help" id="remote-email-help">This is your login for the bioreactor (we use it for nothing else), so use one you can read during the course. It is deleted when the experiment ends.</p>
-	</div>
-	<div class="field">
-		<label for="remote-institution">Institution and course <span aria-hidden="true">*</span></label>
-		<input id="remote-institution" name="institution" type="text" autocomplete="organization" required maxlength="200" placeholder="e.g. University of Glasgow, Alternative Protein lecture series" />
-	</div>
-	<div class="field">
-		<label for="remote-experiment">Which experiment <span aria-hidden="true">*</span></label>
-		<select id="remote-experiment" name="experiment" required>
-			<option value="other">Other, or not sure (say below)</option>
-		</select>
-		<p class="help" id="remote-experiments-status" aria-live="polite"></p>
-	</div>
-	<div class="field">
-		<label for="remote-experiment-other">Experiment or course, if it is not listed (optional)</label>
-		<input id="remote-experiment-other" name="experiment_other" type="text" maxlength="200" />
-	</div>
-	<div class="field">
-		<label for="remote-reason">Why would you like access? <span aria-hidden="true">*</span></label>
-		<textarea id="remote-reason" name="reason" rows="4" required maxlength="1500"></textarea>
-	</div>
-	<div class="hp" aria-hidden="true">
-		<label for="remote-website">Leave this field empty</label>
-		<input id="remote-website" name="website" type="text" tabindex="-1" autocomplete="off" />
-	</div>
-	<div class="field">
+
+	<form class="apply" id="remote-form" method="post" novalidate>
+		<noscript><p class="help">Signing up needs JavaScript. Please turn it on, or <a href={contactHref}>contact us</a>.</p></noscript>
+		<div class="field">
+			<label for="remote-email">Email</label>
+			<input id="remote-email" name="email" type="email" autocomplete="email" inputmode="email" required maxlength="254" aria-describedby="remote-email-help" />
+			<p class="help" id="remote-email-help">We send your one-time sign-in codes here.</p>
+		</div>
+		<div class="field">
+			<label for="remote-name">Public name</label>
+			<input id="remote-name" name="public_name" type="text" autocomplete="nickname" required minlength="2" maxlength="24" aria-describedby="remote-name-help" />
+			<p class="help" id="remote-name-help">2 to 24 letters or numbers. It need not be your real name.</p>
+		</div>
+		<div class="field">
+			<label for="remote-code">Class code</label>
+			<input id="remote-code" name="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="16" aria-describedby="remote-code-help" />
+			<p class="help" id="remote-code-help">From your lecturer's link. No code? Leave this empty and we will review your application.</p>
+		</div>
+		<div class="hp" aria-hidden="true">
+			<label for="remote-website">Leave this field empty</label>
+			<input id="remote-website" name="website" type="text" tabindex="-1" autocomplete="off" />
+		</div>
+		<p class="notice" id="remote-notice">Everyone on the experiment sees your <strong>public name</strong>, including in the bioreactor's log. Only the organiser (Martin, AMYBO) sees your <strong>email</strong>, sign-in times, time spent, IP address and country. These records and the log of who changed what are <strong>kept until the experiment ends, then deleted within 30 days</strong>. Questions: <a href="mailto:hello@amybo.org">hello@amybo.org</a>. <a href={privacyHref}>More</a></p>
 		<label class="choice">
 			<input type="checkbox" name="consent" id="remote-consent" required />
-			<span>I agree that AMYBO (andeye Ltd) may use these details to decide on my application, and my email address only to let me sign in to the experiment I am assigned to (Cloudflare emails me a code each time) and to email me about it. Everything, my email address included, is deleted when the experiment ends, as in the <a href={privacyHref}>privacy notice</a>. <span aria-hidden="true">*</span></span>
+			<span>I agree to these records being kept.</span>
 		</label>
+		<label class="choice">
+			<input type="checkbox" name="supervisor" id="remote-supervisor" />
+			<span>Share my email and my sign-in and time record with my course supervisor.</span>
+		</label>
+		<label class="choice">
+			<input type="checkbox" name="remember" id="remote-remember" aria-describedby="remote-remember-help" />
+			<span>Remember this browser (one cookie), so amy.bo/remote goes straight in. Not on a shared device.</span>
+		</label>
+		<p class="help" id="remote-remember-help">Cloudflare's sign-in page sets its own cookie to keep you signed in: it is strictly necessary, so it is not optional.</p>
+		<div class="cf-turnstile" data-sitekey={siteKey} data-action="amybo-remote-apply" data-response-field-name="cf-turnstile-response"></div>
+		<button type="submit" class="submit" disabled>Sign up</button>
+		<div id="remote-result" role="status" aria-live="polite" tabindex="-1"></div>
+	</form>
+
+	<p id="remote-returning-row"><button type="button" class="plain" id="remote-returning">I signed up without cookie consent</button></p>
+
+	<div class="panel" id="remote-login" hidden tabindex="-1">
+		<p><strong id="remote-login-title">Sign in to the bioreactor</strong></p>
+		<p id="remote-login-note">Enter the email you signed up with. Cloudflare emails you a 6-digit code each time.</p>
+		<p class="row"><a class="submit" id="remote-open" href="/remote/">Sign in to the bioreactor</a></p>
+		<div id="remote-cookie-offer">
+			<p class="row"><button type="button" class="plain" id="remote-consent-cookie">Consent to cookies to bypass future logins</button></p>
+			<p class="help">One cookie on this browser remembers that you have signed up, so amy.bo/remote skips this page. Not on a shared device. Cloudflare's own sign-in cookie is strictly necessary and separate.</p>
+		</div>
+		<p class="help" id="remote-login-error" role="alert"></p>
 	</div>
-	<div class="cf-turnstile" data-sitekey={siteKey} data-action="amybo-remote-apply" data-response-field-name="cf-turnstile-response"></div>
-	<p class="help"><span aria-hidden="true">*</span> Required</p>
-	<button type="submit" class="submit" disabled>Apply</button>
-	<div id="remote-result" role="status" aria-live="polite" tabindex="-1"></div>
-</form>
+</div>
 
 <script is:inline src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
 <script>
-	const form = document.getElementById('remote-form') as HTMLFormElement;
+	const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+	const form = $<HTMLFormElement>('remote-form');
 	const btn = form.querySelector('button[type=submit]') as HTMLButtonElement;
-	const result = document.getElementById('remote-result')!;
-	const select = document.getElementById('remote-experiment') as HTMLSelectElement;
-	const status = document.getElementById('remote-experiments-status')!;
+	const result = $('remote-result');
+	const login = $('remote-login');
+	const open = $<HTMLAnchorElement>('remote-open');
+	const codeInput = $<HTMLInputElement>('remote-code');
+	let openUrl = '';
+	let experiment: number | undefined;
+
+	// The class code from the link: /remote?ABCD1234 (or ?code=ABCD1234).
+	const params = new URLSearchParams(location.search);
+	let code = params.get('code') ?? '';
+	for (const [k, v] of params) if (!code && v === '' && k !== 'form' && /^[A-Za-z0-9]{6,16}$/.test(k)) code = k;
+	codeInput.value = code.toUpperCase();
 	btn.disabled = false;
-	fetch('/api/remote/experiments')
+
+	const post = async (path: string, body: unknown) => {
+		const res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+		const data = (await res.json()) as { ok: boolean; error?: string; field?: string; joined?: boolean; ready?: boolean; url?: string; experiment?: number };
+		if (!data.ok) throw Object.assign(new Error(data.error || 'That did not work. Please try again.'), { field: data.field });
+		return data;
+	};
+	const hasCookie = () => /(?:^|;\s*)amybo_remote=\d/.test(document.cookie);
+
+	function setOpen(url: string) {
+		openUrl = url;
+		open.href = url;
+		$<HTMLAnchorElement>('remote-remembered-open').href = url;
+	}
+
+	/** The short sign-in step: for people who signed up without the cookie, and straight after signing up without it. */
+	function showLogin(title?: string, note?: string) {
+		form.hidden = true;
+		$('remote-returning-row').hidden = true;
+		if (title) $('remote-login-title').textContent = title;
+		if (note) $('remote-login-note').textContent = note;
+		if (!openUrl) {
+			$('remote-login-note').textContent = 'No experiment is open just now. If you expected one, email hello@amybo.org.';
+			open.hidden = true;
+			$('remote-cookie-offer').hidden = true;
+		}
+		if (hasCookie()) $('remote-cookie-offer').hidden = true;
+		login.hidden = false;
+		login.focus();
+	}
+
+	const ready = fetch('/api/remote/experiments')
 		.then((r) => r.json())
-		.then((d: { experiments?: { id: number; name: string; status: string }[] }) => {
-			const list = d.experiments ?? [];
-			for (const e of list.reverse()) {
-				const o = document.createElement('option');
-				o.value = String(e.id);
-				o.textContent = e.status === 'planned' ? `${e.name} (starting soon)` : e.name;
-				select.prepend(o);
-			}
-			select.selectedIndex = 0;
+		.then((d: { experiments?: { id: number; url?: string }[] }) => {
+			const e = (d.experiments ?? []).find((x) => x.url);
+			if (e?.url) { setOpen(e.url); experiment = e.id; }
 		})
-		.catch(() => { status.textContent = 'Could not load the list of experiments: choose "Other" and name it below.'; });
+		.catch(() => {});
+
+	if (hasCookie()) $('remote-remembered').hidden = false;
+
+	$('remote-returning').addEventListener('click', async () => { await ready; showLogin(); });
+
+	$('remote-consent-cookie').addEventListener('click', async () => {
+		const err = $('remote-login-error');
+		err.textContent = '';
+		try {
+			const d = await post('/api/remote/remember', { remember: true, experiment });
+			location.assign(d.url || openUrl);
+		} catch (e) {
+			err.textContent = (e as Error).message;
+		}
+	});
+
+	$('remote-forget').addEventListener('click', async () => {
+		await post('/api/remote/remember', { remember: false }).catch(() => {});
+		document.cookie = 'amybo_remote=; Max-Age=0; Path=/remote';
+		$('remote-remembered').hidden = true;
+	});
 
 	form.addEventListener('submit', async (e) => {
 		e.preventDefault();
 		result.textContent = '';
 		result.classList.remove('error');
 		for (const el of form.querySelectorAll('[aria-invalid]')) el.removeAttribute('aria-invalid');
-		for (const id of ['remote-name', 'remote-institution', 'remote-reason']) {
-			const el = document.getElementById(id) as HTMLInputElement;
-			el.value = el.value.trim();
-		}
+		const name = $<HTMLInputElement>('remote-name');
+		name.value = name.value.replace(/\s+/g, ' ').trim();
+		codeInput.value = codeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
 		if (!form.reportValidity()) return;
 		const body: Record<string, unknown> = Object.fromEntries(new FormData(form).entries());
-		body.consent = (document.getElementById('remote-consent') as HTMLInputElement).checked;
+		body.consent = $<HTMLInputElement>('remote-consent').checked;
+		body.supervisor = $<HTMLInputElement>('remote-supervisor').checked;
+		const remember = $<HTMLInputElement>('remote-remember').checked;
+		body.remember = remember;
 		btn.disabled = true;
 		try {
-			const res = await fetch('/api/remote/apply', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-			const data = (await res.json()) as { ok: boolean; error?: string; field?: string };
-			if (!data.ok) throw Object.assign(new Error(data.error || 'Applying failed.'), { field: data.field });
-			form.querySelectorAll('.field, .cf-turnstile, .help, .submit').forEach((el) => ((el as HTMLElement).hidden = true));
-			result.innerHTML = '<p class="notice"><strong>Nearly done: check your email.</strong> We have sent you a link to confirm your address. Your application reaches us once you click it.</p>';
+			const data = await post(codeInput.value ? '/api/remote/join' : '/api/remote/apply', body);
+			if (data.joined && data.url) {
+				setOpen(data.url);
+				experiment = data.experiment;
+				// With the cookie: straight to the bioreactor's sign-in. Without: the sign-in step, which offers it once more.
+				if (remember && data.ready) { location.assign(data.url); return; }
+				showLogin('You are signed up', data.ready
+					? 'Now sign in with the same email. Cloudflare emails you a 6-digit code each time.'
+					: 'The sign-in list is still updating: wait a minute, then sign in with the same email. Cloudflare emails you a 6-digit code each time.');
+				return;
+			}
+			form.querySelectorAll('.field, .cf-turnstile, .help, .submit, .choice, .notice').forEach((el) => ((el as HTMLElement).hidden = true));
+			$('remote-returning-row').hidden = true;
+			result.innerHTML = '<p class="notice"><strong>Nearly done: check your email.</strong> We have sent you a link to confirm your address. Your application reaches us once you click it, and we email you when you can sign in.</p>';
 			result.focus();
 		} catch (err) {
 			result.textContent = (err as Error).message;
@@ -111,20 +197,28 @@ if (!siteKey) throw new Error('Set PUBLIC_TURNSTILE_SITE_KEY for production buil
 </script>
 
 <style>
-	.apply { display: grid; gap: 1rem; max-width: 40rem; margin-block: 1.5rem; }
-	.apply :global([hidden]) { display: none !important; }
-	.field { display: grid; gap: 0.35rem; }
-	.field label:not(.choice) { font-weight: 600; }
-	.choice { display: flex; gap: 0.5rem; align-items: flex-start; min-height: 1.5rem; }
-	.choice input { margin-top: 0.3rem; }
-	input[type='text'], input[type='email'], textarea, select {
-		padding: 0.5rem; border: 1px solid var(--sl-color-gray-3, #8b8f98); border-radius: 0.3rem; background: var(--sl-color-bg, Canvas); color: var(--sl-color-text, CanvasText); font: inherit;
+	.remote { max-width: 34rem; margin-block: 1.25rem; display: grid; gap: 1rem; }
+	.remote :global([hidden]) { display: none !important; }
+	.apply { display: grid; gap: 0.9rem; }
+	.field { display: grid; gap: 0.3rem; }
+	.field label { font-weight: 600; }
+	.choice { display: flex; gap: 0.6rem; align-items: flex-start; min-height: 1.5rem; }
+	.choice input { margin-top: 0.3rem; width: 1.15rem; height: 1.15rem; flex: none; }
+	input[type='text'], input[type='email'] {
+		padding: 0.6rem; border: 1px solid var(--sl-color-gray-3, #8b8f98); border-radius: 0.3rem; background: var(--sl-color-bg, Canvas); color: var(--sl-color-text, CanvasText); font: inherit; font-size: 1rem; width: 100%; box-sizing: border-box;
 	}
+	#remote-code { font-family: ui-monospace, Menlo, monospace; letter-spacing: 0.12em; text-transform: uppercase; }
+	input[aria-invalid='true'] { border-color: #b3261e; outline: 2px solid #b3261e; }
 	.help { font-size: var(--sl-text-sm, 0.875rem); color: #4b5563; color: light-dark(#4b5563, #b0b5bd); margin: 0; }
 	:global([data-theme]) .help { color: var(--sl-color-gray-2); }
+	.remote :global(.notice) { margin: 0; padding: 0.8rem 1rem; border-inline-start: 4px solid var(--sl-color-accent, #0069a0); background: var(--sl-color-gray-6, #f3f4f6); border-radius: 0.3rem; font-size: var(--sl-text-sm, 0.9rem); }
 	.hp { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
-	.submit { justify-self: start; background: #0069a0; color: #fff; border: 2px solid transparent; border-radius: 999px; padding: 0.7rem 1.6rem; font-weight: 700; font-size: var(--sl-text-base, 1rem); cursor: pointer; }
+	.submit { justify-self: start; display: inline-block; background: #0069a0; color: #fff; border: 2px solid transparent; border-radius: 999px; padding: 0.7rem 1.6rem; font-weight: 700; font-size: var(--sl-text-base, 1rem); cursor: pointer; text-decoration: none; }
 	.submit:disabled { opacity: 0.6; cursor: wait; }
-	#remote-result.error { color: #b3261e; color: light-dark(#b3261e, #ff8a80); font-weight: 600; }
-	#remote-result :global(.notice) { padding: 1rem; border: 2px solid var(--sl-color-accent, #0069a0); border-radius: 0.5rem; }
+	.plain { background: transparent; color: var(--sl-color-text-accent, #0069a0); border: 2px solid currentColor; border-radius: 999px; padding: 0.55rem 1.2rem; font: inherit; font-weight: 600; cursor: pointer; }
+	.panel { padding: 1rem; border: 2px solid var(--sl-color-accent, #0069a0); border-radius: 0.5rem; display: grid; gap: 0.7rem; }
+	.panel p { margin: 0; }
+	.row { display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center; }
+	#remote-result.error, #remote-login-error { color: #b3261e; color: light-dark(#b3261e, #ff8a80); font-weight: 600; }
+	#remote-result :global(.notice) { padding: 1rem; }
 </style>

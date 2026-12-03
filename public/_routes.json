@@ -7,7 +7,9 @@
 		"/links/*",
 		"/admin/*",
 		"/api/*",
-		"/events/next"
+		"/events/next",
+		"/remote",
+		"/remote/"
 	],
 	"exclude": [
 		"/links/edit",

@@ -14,6 +14,8 @@ EVENTSANDEYE_URL = "https://github.com/andeyePro/eventsandeye"
 # Cloudflare Access application for /admin/* and /api/admin/* (see README):
 ACCESS_TEAM_DOMAIN = "REPLACE_WITH_TEAM.cloudflareaccess.com"
 ACCESS_AUD = "REPLACE_WITH_ACCESS_APPLICATION_AUD_TAG"
+# Remote access: SHA-256 of the Pis' audit token (POST /api/remote/actions). Only the hash is public; the token is on the Pis.
+REMOTE_AUDIT_TOKEN_SHA256 = "941227dac9656638884f6d7f6ce4f476503a816a46f3ee1640f28674469d925b"
 # Only these Access identities may use the admin page, whatever the Access policy says (comma-separated).
 ADMIN_EMAILS = "hello@amybo.org"
 # The "AMYBO admin" Access application requires an authenticator app itself (Authentication → MFA → Customize).

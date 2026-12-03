@@ -15,8 +15,9 @@ import { verifyTurnstile } from '../../eventsandeye/src/turnstile';
 import { base64url, base64urlDecode, cleanLine, escapeHtml, nowIso, randomToken } from '../../eventsandeye/src/util';
 import { accessApiReady, AccessSyncError, type AccessEnv, removeUser, revokeAppSessions, syncAccess, type UserRemoval } from './access';
 import {
-	adminEmails, allowList, type ApplicationRow, checkAppId, checkApplication, checkDate, checkHostname, checkStatus, type ExperimentRow,
-	KEEP_WITHOUT_COURSE_DAYS, letsPeopleIn, MAX_NEW_PER_HOUR, MAX_RESENDS, parseList, RemoteError, sameList, UNCONFIRMED_DAYS, ukToday,
+	adminEmails, allowList, type ApplicationRow, checkAppId, checkApplication, checkDate, checkHostname, checkStatus, type ClassCodeRow, cleanCode,
+	codeIsLive, type ExperimentRow, KEEP_WITHOUT_COURSE_DAYS, letsPeopleIn, MAX_BAD_CODES_PER_HOUR, MAX_BAD_CODES_PER_IP, MAX_JOINS_PER_HOUR,
+	MAX_NEW_PER_HOUR, MAX_RESENDS, newClassCode, parseList, REMEMBER_COOKIE, REMEMBER_DAYS, RemoteError, sameList, UNCONFIRMED_DAYS, ukToday,
 } from './core';
 
 export interface Env extends EventsEnv, AccessEnv {}
@@ -112,14 +113,15 @@ async function sendConfirm(env: Env, app: Pick<ApplicationRow, 'id' | 'name' | '
 	await sendEmail(env, { to: app.email, subject: `Confirm your ${orgName(env)} remote access application`, text: `${lines.join('\n\n')}\n\nConfirm: ${href}\n\n${after.join('\n')}\n`, html: emailHtml(lines, { href, label: 'Confirm my application' }, after) });
 }
 
-async function sendAccess(env: Env, app: Pick<ApplicationRow, 'id' | 'name' | 'email'>, exp: Pick<ExperimentRow, 'name' | 'hostname' | 'ends_on'>) {
+async function sendAccess(env: Env, app: Pick<ApplicationRow, 'id' | 'name' | 'email' | 'public_name'>, exp: Pick<ExperimentRow, 'name' | 'hostname' | 'ends_on'>) {
 	const href = `https://${exp.hostname}/`;
+	const shown = app.public_name ?? app.name;
 	const lines = [
-		`Hi ${first(app.name)},`,
+		`Hi ${shown},`,
 		`You now have access to the ${exp.name} electroPioreactor${exp.ends_on ? ` until the end of ${exp.ends_on}` : ''}.`,
-		`Open ${href} and sign in with this email address (${app.email}). Cloudflare, which guards the bioreactor for us, then emails you a one-time code: type it in, and you are in. Only the people assigned to this experiment can sign in.`,
+		`Open ${href} and sign in with this email address (${app.email}). Cloudflare, which guards the bioreactor for us, emails you a one-time code each time: type it in, and you are in.`,
 		'It controls real hardware with live cultures: please change only what your experiment needs, and tell us straight away if something looks wrong.',
-		'We use your email address only for signing in. When the experiment ends we delete it and your application, and remove you from Cloudflare\'s list of users.',
+		`Each change you make is written in the bioreactor's log under your public name, "${shown}", which everyone on the experiment can see. Your email address, sign-in times, IP address and country are seen only by the organiser. We keep these records until the experiment ends, then delete them within 30 days: ${privacyUrl(env)}#what-we-record-when-you-use-the-bioreactor`,
 	];
 	const after = footer(env, await pageUrl(env, 'withdraw', app.id));
 	await sendEmail(env, { to: app.email, subject: `Your remote access: ${exp.name}`, text: `${lines.join('\n\n')}\n\nOpen the bioreactor: ${href}\n\n${after.join('\n')}\n`, html: emailHtml(lines, { href, label: 'Open the bioreactor' }, after) });
@@ -187,7 +189,18 @@ export async function refreshAccess(env: Env, expId: number, now = new Date()): 
 
 // ---------- public API ----------
 
-export const getExperiments = handle(async ({ env }) => ({ ok: true, experiments: (await offeredExperiments(env)).map((e) => ({ id: e.id, name: e.name, status: e.status })) }));
+/** The experiments on offer. An open one also gives its sign-in address (the Pi's own, behind Cloudflare Access). */
+export const getExperiments = handle(async ({ env }) => {
+	const r = await env.DB.prepare(`SELECT * FROM remote_experiments WHERE offered = 1 AND status != 'closed' ORDER BY name`).all<ExperimentRow>();
+	return { ok: true, experiments: r.results.map((e) => ({ id: e.id, name: e.name, status: e.status, ...(letsPeopleIn(e) ? { url: `https://${e.hostname}/` } : {}) })) };
+});
+
+const NAME_TAKEN = 'That public name is already taken. Please choose another.';
+/** A public name is one person's: taken means another email address has it. */
+async function nameFree(env: Env, key: string, email: string) {
+	const other = await env.DB.prepare('SELECT 1 AS x FROM remote_applications WHERE name_key = ? AND email != ?').bind(key, email).first();
+	if (other) throw new RemoteError(NAME_TAKEN, 409, 'public_name');
+}
 
 export const postApply = handle(async ({ env, request }) => {
 	const started = Date.now();
@@ -203,11 +216,13 @@ export const postApply = handle(async ({ env, request }) => {
 		const existing = await env.DB.prepare('SELECT * FROM remote_applications WHERE email = ?').bind(input.email).first<ApplicationRow>();
 		// The same answer whatever is on file, so the form cannot tell anyone whether an address has applied.
 		if (existing && existing.status !== 'unconfirmed') return { ok: true };
+		await nameFree(env, input.nameKey, input.email);
 		if (existing) {
 			// An unconfirmed application is replaced by the new one, a few times: each is an email to an unverified address.
 			if (existing.resends >= MAX_RESENDS) return { ok: true };
-			await env.DB.prepare(`UPDATE remote_applications SET name = ?, institution = ?, wish_experiment_id = ?, wish_text = ?, reason = ?, consent_at = ?, updated_at = ?, resends = resends + 1 WHERE id = ? AND status = 'unconfirmed'`)
-				.bind(input.name, input.institution, input.wish_experiment_id, input.wish_text, input.reason, now, now, existing.id).run();
+			await env.DB.prepare(`UPDATE remote_applications SET name = ?, public_name = ?, name_key = ?, institution = ?, wish_experiment_id = ?, wish_text = ?, reason = ?, consent_at = ?, updated_at = ?, resends = resends + 1 WHERE id = ? AND status = 'unconfirmed'`)
+				.bind(input.name, input.name, input.nameKey, input.institution, input.wish_experiment_id, input.wish_text, input.reason, now, now, existing.id).run();
+			await env.DB.prepare('UPDATE remote_applications SET supervisor_consent_at = ? WHERE id = ?').bind(input.supervisor ? now : null, existing.id).run();
 			await sendConfirm(env, { id: existing.id, name: input.name, email: input.email });
 			return { ok: true };
 		}
@@ -216,14 +231,16 @@ export const postApply = handle(async ({ env, request }) => {
 		if ((recent?.n ?? 0) >= MAX_NEW_PER_HOUR) throw new RemoteError('We are getting a lot of applications just now. Please try again in an hour.', 429);
 		const id = randomToken(16);
 		try {
-			await env.DB.prepare(`INSERT INTO remote_applications (id, name, email, institution, wish_experiment_id, wish_text, reason, status, consent_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,'unconfirmed',?,?,?)`)
-				.bind(id, input.name, input.email, input.institution, input.wish_experiment_id, input.wish_text, input.reason, now, now, now).run();
+			await env.DB.prepare(`INSERT INTO remote_applications (id, name, public_name, name_key, email, institution, wish_experiment_id, wish_text, reason, status, consent_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,'unconfirmed',?,?,?)`)
+				.bind(id, input.name, input.name, input.nameKey, input.email, input.institution, input.wish_experiment_id, input.wish_text, input.reason, now, now, now).run();
 		} catch (e) {
 			// The same address submitted twice at once: the other submission's email is on its way.
+			if (/UNIQUE/i.test(String(e)) && /name_key/.test(String(e))) throw new RemoteError(NAME_TAKEN, 409, 'public_name');
 			if (/UNIQUE/i.test(String(e))) return { ok: true };
 			throw e;
 		}
 		try {
+			await env.DB.prepare('UPDATE remote_applications SET supervisor_consent_at = ? WHERE id = ?').bind(input.supervisor ? now : null, id).run();
 			await sendConfirm(env, { id, name: input.name, email: input.email });
 		} catch (e) {
 			// Nobody can confirm an application whose email never went: don't keep their details.
@@ -238,7 +255,153 @@ export const postApply = handle(async ({ env, request }) => {
 	}
 });
 
+// ---------- signing up with a class code ----------
+
+/** A keyed hash of the caller's address, for counting wrong codes: the address itself is never stored. */
+async function ipKey(env: Env, request: Request) {
+	const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+	const mac = await crypto.subtle.sign('HMAC', await hmacKey(env), new TextEncoder().encode(`remote-join-ip:${ip}`));
+	return base64url(new Uint8Array(mac)).slice(0, 22);
+}
+
+/** The live class code `code`, with its experiment, if that experiment lets people in today. */
+async function liveCode(env: Env, code: string, now = new Date()): Promise<{ code: ClassCodeRow; exp: ExperimentRow } | null> {
+	if (!code) return null;
+	const row = await env.DB.prepare('SELECT * FROM remote_class_codes WHERE code = ?').bind(code).first<ClassCodeRow>();
+	if (!row || !codeIsLive(row, now)) return null;
+	const exp = await getExperiment(env, row.experiment_id);
+	return exp && letsPeopleIn(exp, now) ? { code: row, exp } : null;
+}
+
+/**
+ * Brings the Access policy in line, and again if someone else signed up meanwhile: in a lecture many people sign up at
+ * once, each writing the whole list, and the last write must be the full one.
+ */
+async function syncSettled(env: Env, expId: number): Promise<AccessState | null> {
+	let state: AccessState | null = null;
+	for (let i = 0; i < 4; i++) {
+		state = await refreshAccess(env, expId);
+		if (!state || !state.inSync || state.mode !== 'api') return state;
+		const exp = await getExperiment(env, expId);
+		if (!exp) return state;
+		const want = await wantedList(env, exp);
+		const have = parseList(exp.synced_emails);
+		if (sameList(want, state.emails) && have && sameList(have, want)) return state;
+	}
+	return state;
+}
+
+/** The first-party cookie that remembers "this browser has signed up": only ever set when the person asks for it. */
+function rememberCookie(env: Env, exp: Pick<ExperimentRow, 'id' | 'ends_on'> | null, now = new Date()): string {
+	const attrs = `Path=/remote; SameSite=Lax${isDev(env) ? '' : '; Secure'}`;
+	if (!exp) return `${REMEMBER_COOKIE}=; Max-Age=0; ${attrs}`;
+	let seconds = REMEMBER_DAYS * 86400;
+	if (exp.ends_on) seconds = Math.min(seconds, Math.max(3600, Math.floor((Date.parse(`${exp.ends_on}T00:00:00Z`) + 2 * 864e5 - now.getTime()) / 1000)));
+	return `${REMEMBER_COOKIE}=${exp.id}; Max-Age=${seconds}; ${attrs}`;
+}
+
+const jsonWithCookie = (data: unknown, cookie: string | null) =>
+	new Response(JSON.stringify(data), { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...(cookie ? { 'set-cookie': cookie } : {}) } });
+
+/**
+ * POST /api/remote/join: sign up with a class code. A valid code makes it immediate: no approval, no confirmation email;
+ * the address goes on the experiment's Access policy at once (Cloudflare's emailed one-time code then proves the person
+ * owns it). The answer is the same whether or not the address had signed up before, and never changes a name in use.
+ * `remember: true` (the person's own choice on the form) also sets the cookie.
+ */
+export const postJoin = handle(async ({ env, request }) => {
+	const body = await readBody(request);
+	if (typeof body.website === 'string' && body.website.trim() !== '') return { ok: true };
+	const human = await verifyTurnstile(env, body['cf-turnstile-response'], request.headers.get('cf-connecting-ip'), new URL(request.url).hostname, TURNSTILE_ACTION);
+	if (!human) throw new RemoteError('The spam check failed. Please reload the page and try again.', 403);
+	const input = checkApplication(body, []);
+	const hourAgo = new Date(Date.now() - 3600_000).toISOString();
+	const who = await ipKey(env, request);
+	const mine = await env.DB.prepare('SELECT COUNT(*) AS n FROM remote_join_attempts WHERE ip_key = ? AND at > ?').bind(who, hourAgo).first<{ n: number }>();
+	const all = await env.DB.prepare('SELECT COUNT(*) AS n FROM remote_join_attempts WHERE at > ?').bind(hourAgo).first<{ n: number }>();
+	if ((mine?.n ?? 0) >= MAX_BAD_CODES_PER_IP || (all?.n ?? 0) >= MAX_BAD_CODES_PER_HOUR) throw new RemoteError('Too many wrong class codes. Please wait an hour, or ask the organiser for the link.', 429, 'code');
+	const live = await liveCode(env, cleanCode(body.code));
+	if (!live) {
+		await env.DB.prepare('INSERT INTO remote_join_attempts (ip_key, at) VALUES (?, ?)').bind(who, nowIso()).run();
+		throw new RemoteError('That class code is not valid, or has expired. Check the link from your lecturer, or clear the code to apply without one.', 403, 'code');
+	}
+	// The course's rule for this code (set by the organiser): the supervisor-sharing box is needed, or optional.
+	if (live.code.require_supervisor && !input.supervisor) throw new RemoteError('This course needs the second box ticked too: your course supervisor is sent your email and your sign-in and time record.', 400, 'supervisor');
+	const { exp } = live;
+	const now = nowIso();
+	const answer = (ready: boolean) => jsonWithCookie({ ok: true, joined: true, ready, url: `https://${exp.hostname}/`, experiment: exp.id }, body.remember === true ? rememberCookie(env, exp) : null);
+	const existing = await env.DB.prepare('SELECT * FROM remote_applications WHERE email = ?').bind(input.email).first<ApplicationRow>();
+	// Already signed up, or taken off by the organiser: nothing changes, and the answer is the same.
+	if (existing && (existing.status === 'approved' || existing.status === 'rejected')) return answer(true);
+	await nameFree(env, input.nameKey, input.email);
+	let id = existing?.id ?? '';
+	try {
+		if (existing) {
+			// Applied without a code earlier, and not yet assigned: the code settles it.
+			await env.DB.prepare(`UPDATE remote_applications SET name = ?, public_name = ?, name_key = ?, status = 'approved', experiment_id = ?, via_code = ?, consent_at = ?, decided_at = ?, updated_at = ?, access_emailed_at = NULL WHERE id = ?`)
+				.bind(input.name, input.name, input.nameKey, exp.id, live.code.code, now, now, now, existing.id).run();
+		} else {
+			const recent = await env.DB.prepare('SELECT COUNT(*) AS n FROM remote_applications WHERE via_code IS NOT NULL AND created_at > ?').bind(hourAgo).first<{ n: number }>();
+			if ((recent?.n ?? 0) >= MAX_JOINS_PER_HOUR) throw new RemoteError('A lot of people are signing up just now. Please try again in a few minutes.', 429);
+			id = randomToken(16);
+			await env.DB.prepare(`INSERT INTO remote_applications (id, name, public_name, name_key, email, institution, wish_experiment_id, reason, status, experiment_id, via_code, consent_at, decided_at, created_at, updated_at) VALUES (?,?,?,?,?,'',?,'','approved',?,?,?,?,?,?)`)
+				.bind(id, input.name, input.name, input.nameKey, input.email, exp.id, exp.id, live.code.code, now, now, now, now).run();
+		}
+	} catch (e) {
+		if (/UNIQUE/i.test(String(e)) && /name_key/.test(String(e))) throw new RemoteError(NAME_TAKEN, 409, 'public_name');
+		// The same address submitted twice at once: the other submission has signed it up.
+		if (/UNIQUE/i.test(String(e))) return answer(true);
+		throw e;
+	}
+	await env.DB.prepare('UPDATE remote_applications SET supervisor_consent_at = ? WHERE id = ?').bind(input.supervisor ? now : null, id).run();
+	const access = await syncSettled(env, exp.id);
+	try {
+		// The link to withdraw, and what is recorded. Signing in does not depend on it.
+		await sendAccess(env, { id, name: input.name, public_name: input.name, email: input.email }, exp);
+		await env.DB.prepare('UPDATE remote_applications SET access_emailed_at = ? WHERE id = ?').bind(nowIso(), id).run();
+	} catch (e) {
+		console.error('remote: access email failed', e);
+	}
+	return answer(!!access?.inSync);
+});
+
+/**
+ * POST /api/remote/remember: {remember: true} sets the cookie for the open experiment (the person pressed "Consent to
+ * cookies to bypass future logins"); {remember: false} removes it. It holds only the experiment's number.
+ */
+export const postRemember = handle(async ({ env, request }) => {
+	const body = await readBody(request);
+	if (body.remember !== true) return jsonWithCookie({ ok: true, remembered: false }, rememberCookie(env, null));
+	const open = (await env.DB.prepare(`SELECT * FROM remote_experiments WHERE status = 'open' ORDER BY id`).all<ExperimentRow>()).results.filter((e) => letsPeopleIn(e));
+	const exp = open.find((e) => e.id === Number(body.experiment)) ?? (open.length === 1 ? open[0] : open.find((e) => e.offered) ?? null);
+	if (!exp) throw new RemoteError('No experiment is open just now.', 409);
+	return jsonWithCookie({ ok: true, remembered: true, url: `https://${exp.hostname}/` }, rememberCookie(env, exp));
+});
+
+/**
+ * GET /remote (functions/remote/_middleware.ts): a browser that carries the cookie goes straight to its experiment's sign-in,
+ * while that experiment is open. /remote/?form always shows the page (to sign up again, or forget the browser).
+ */
+export async function remoteGate(ctx: { env: Env; request: Request; next: () => Promise<Response> }): Promise<Response> {
+	const url = new URL(ctx.request.url);
+	const m = new RegExp(`(?:^|;\\s*)${REMEMBER_COOKIE}=(\\d{1,9})(?:;|$)`).exec(ctx.request.headers.get('cookie') ?? '');
+	if (!m || url.searchParams.has('form')) return ctx.next();
+	try {
+		const exp = await getExperiment(ctx.env, Number(m[1]));
+		if (exp && letsPeopleIn(exp)) return new Response(null, { status: 302, headers: { location: `https://${exp.hostname}/`, 'cache-control': 'no-store' } });
+	} catch (e) {
+		console.error('remote gate', e);
+		return ctx.next();
+	}
+	// The experiment has ended: the cookie has done its job.
+	const res = await ctx.next();
+	const out = new Response(res.body, res);
+	out.headers.append('set-cookie', rememberCookie(ctx.env, null));
+	return out;
+}
+
 /** POST only (behind a button on the page), so link scanners that open emailed links cannot confirm. */
+
 export const postConfirm = handle(async ({ env, request }) => {
 	const { t } = await readBody(request);
 	const id = await readToken(env, 'confirm', t);
@@ -371,6 +534,33 @@ export const postAdmin = handle(async ({ env, request }) => {
 			const cloudflare = app.status === 'approved' ? await signOut(env, [app.email]) : null;
 			return { ok: true, access, cloudflare };
 		}
+		case 'code.create': {
+			// A new random code for the experiment; any earlier one stops working at once.
+			const exp = await getExperiment(env, num(b.id, 'id'));
+			if (!exp) throw new RemoteError('No such experiment.', 404);
+			if (exp.status === 'closed') throw new RemoteError('That experiment is closed: set it to planned or open first.', 409);
+			const expires = checkDate(b.expires_on) ?? exp.ends_on;
+			if (!expires) throw new RemoteError('Give the code a last day (or set the last day of the course).', 400, 'expires_on');
+			if (expires < ukToday()) throw new RemoteError('The last day is in the past.', 400, 'expires_on');
+			const code = newClassCode();
+			await env.DB.batch([
+				env.DB.prepare('UPDATE remote_class_codes SET revoked_at = ? WHERE experiment_id = ? AND revoked_at IS NULL').bind(now, exp.id),
+				env.DB.prepare('INSERT INTO remote_class_codes (code, experiment_id, expires_on, created_at, require_supervisor) VALUES (?,?,?,?,?)').bind(code, exp.id, expires, now, b.require_supervisor === false ? 0 : 1),
+			]);
+			return { ok: true, code, expires_on: expires };
+		}
+		case 'code.supervisor': {
+			// Whether signing up with this code needs the supervisor-sharing box ticked. People already signed up are not changed.
+			const r = await env.DB.prepare('UPDATE remote_class_codes SET require_supervisor = ? WHERE code = ? AND revoked_at IS NULL').bind(b.required === false ? 0 : 1, cleanCode(b.code)).run();
+			if (!r.meta.changes) throw new RemoteError('No such live code.', 404);
+			return { ok: true };
+		}
+		case 'code.revoke': {
+			const code = cleanCode(b.code);
+			const r = await env.DB.prepare('UPDATE remote_class_codes SET revoked_at = ? WHERE code = ? AND revoked_at IS NULL').bind(now, code).run();
+			if (!r.meta.changes) throw new RemoteError('No such live code.', 404);
+			return { ok: true, revoked: true };
+		}
 		case 'experiment.end': {
 			const id = num(b.id, 'id');
 			if (b.confirm !== true) throw new RemoteError('Confirm ending the experiment.', 400);
@@ -433,7 +623,9 @@ export async function endExperiment(env: Env, id: number, by: 'admin' | 'automat
 	const at = now.toISOString();
 	await env.DB.batch([
 		env.DB.prepare('DELETE FROM remote_applications WHERE experiment_id = ?1 OR (experiment_id IS NULL AND wish_experiment_id = ?1)').bind(id),
-		env.DB.prepare(`UPDATE remote_experiments SET status = 'closed', offered = 0, synced_emails = NULL, sync_error = NULL, updated_at = ? WHERE id = ?`).bind(at, id),
+		env.DB.prepare('DELETE FROM remote_class_codes WHERE experiment_id = ?').bind(id),
+		// Ended early: today becomes its last day, so the records kept "until the experiment ends, then 30 days" go 30 days from now.
+		env.DB.prepare(`UPDATE remote_experiments SET status = 'closed', offered = 0, synced_emails = NULL, sync_error = NULL, updated_at = ?1, ends_on = CASE WHEN ends_on IS NULL OR ends_on > ?3 THEN ?3 ELSE ends_on END WHERE id = ?2`).bind(at, id, ukToday(now)),
 		env.DB.prepare('INSERT INTO remote_experiment_records (experiment_id, ended_at, ended_by, applications, assigned, rejected, unconfirmed) VALUES (?,?,?,?,?,?,?)')
 			.bind(id, at, by, counts.applications, counts.assigned, counts.rejected, counts.unconfirmed),
 	]);
@@ -469,12 +661,13 @@ export async function endExperiment(env: Env, id: number, by: 'admin' | 'automat
 /**
  * Run by the cron Worker (hourly): ends every experiment whose last day has passed (so its applications and addresses go
  * the day after, even if nobody presses End experiment), deletes unconfirmed applications after 3 days and those linked
- * to no experiment after 180, then brings every experiment's Access policy in line.
+ * to no experiment after 180, deletes action records 30 days after the last day, then brings every experiment's Access
+ * policy in line.
  */
 export async function purge(env: Env, now = new Date()) {
 	const iso = (days: number) => new Date(now.getTime() - days * 864e5).toISOString();
 	const has = await env.DB.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'remote_experiment_records'`).first();
-	if (!has) return { ended: 0, unconfirmed: 0, unlinked: 0, synced: 0, failed: 0 };
+	if (!has) return { ended: 0, unconfirmed: 0, unlinked: 0, synced: 0, failed: 0, actions: 0 };
 	let ended = 0;
 	const due = (await env.DB.prepare(
 		`SELECT id FROM remote_experiments e WHERE e.ends_on IS NOT NULL AND e.ends_on < ?1
@@ -483,6 +676,26 @@ export async function purge(env: Env, now = new Date()) {
 	for (const d of due) if (await endExperiment(env, d.id, 'automatic', now)) ended++;
 	const a = await env.DB.prepare(`DELETE FROM remote_applications WHERE status = 'unconfirmed' AND created_at < ?`).bind(iso(UNCONFIRMED_DAYS)).run();
 	const b = await env.DB.prepare(`DELETE FROM remote_applications WHERE experiment_id IS NULL AND wish_experiment_id IS NULL AND created_at < ?`).bind(iso(KEEP_WITHOUT_COURSE_DAYS)).run();
+	// Action records (who changed what on a Pi): kept 30 days after the experiment's last day, so they outlast the
+	// applications (deleted the day after it) long enough for any follow-up; records for no known Pi go after 180 days.
+	let actions = 0;
+	const hasActions = await env.DB.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'remote_actions'`).first();
+	if (hasActions) {
+		const keepFrom = new Date(now.getTime() - 30 * 864e5).toISOString().slice(0, 10);
+		const c = await env.DB.prepare(`DELETE FROM remote_actions WHERE hostname IN (SELECT lower(hostname) FROM remote_experiments WHERE ends_on IS NOT NULL AND ends_on <= ?)`).bind(keepFrom).run();
+		const o = await env.DB.prepare(`DELETE FROM remote_actions WHERE hostname NOT IN (SELECT lower(hostname) FROM remote_experiments) AND at < ?`).bind(iso(KEEP_WITHOUT_COURSE_DAYS)).run();
+		actions = (c.meta.changes ?? 0) + (o.meta.changes ?? 0);
+	}
+	// Time-spent records: the same rule as the action records.
+	const hasPresence = await env.DB.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'remote_presence'`).first();
+	if (hasPresence) {
+		const keepFrom = new Date(now.getTime() - 30 * 864e5).toISOString().slice(0, 10);
+		await env.DB.prepare(`DELETE FROM remote_presence WHERE hostname IN (SELECT lower(hostname) FROM remote_experiments WHERE ends_on IS NOT NULL AND ends_on <= ?)`).bind(keepFrom).run();
+		await env.DB.prepare(`DELETE FROM remote_presence WHERE hostname NOT IN (SELECT lower(hostname) FROM remote_experiments) AND minute < ?`).bind(iso(KEEP_WITHOUT_COURSE_DAYS)).run();
+	}
+	// Wrong class codes are counted for an hour; nothing about them is kept past a day.
+	const hasAttempts = await env.DB.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'remote_join_attempts'`).first();
+	if (hasAttempts) await env.DB.prepare('DELETE FROM remote_join_attempts WHERE at < ?').bind(iso(1)).run();
 	let synced = 0, failed = 0;
 	const exps = (await env.DB.prepare('SELECT * FROM remote_experiments').all<ExperimentRow>()).results;
 	for (const exp of exps) {
@@ -497,5 +710,5 @@ export async function purge(env: Env, now = new Date()) {
 		if (r?.inSync) synced++;
 		else failed++;
 	}
-	return { ended, unconfirmed: a.meta.changes ?? 0, unlinked: b.meta.changes ?? 0, synced, failed };
+	return { ended, unconfirmed: a.meta.changes ?? 0, unlinked: b.meta.changes ?? 0, synced, failed, actions };
 }

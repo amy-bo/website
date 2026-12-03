@@ -39,6 +39,23 @@ export interface ApplicationRow {
 	decided_at: string | null;
 	access_emailed_at: string | null;
 	resends: number;
+	/** Shown to others on the experiment and in the bioreactor's log, in place of the email address. */
+	public_name: string | null;
+	name_key: string | null;
+	/** The class code they signed up with, if any. */
+	via_code: string | null;
+	/** When they agreed to their email and sign-in and time record going to their course supervisor (null: they did not). */
+	supervisor_consent_at: string | null;
+}
+
+export interface ClassCodeRow {
+	code: string;
+	experiment_id: number;
+	expires_on: string;
+	created_at: string;
+	revoked_at: string | null;
+	/** 1: signing up with this code needs the supervisor-sharing box ticked. */
+	require_supervisor: number;
 }
 
 /** Days an unconfirmed application is kept (its confirm link's lifetime). */
@@ -50,6 +67,18 @@ export const KEEP_WITHOUT_COURSE_DAYS = 180;
 export const MAX_RESENDS = 3;
 /** New applications accepted per hour from everyone together: a flood stops here, not in the admins' inbox. */
 export const MAX_NEW_PER_HOUR = 60;
+
+/** Wrong class codes one address may send in an hour before it is refused. A lecture room shares one address, so only
+ * wrong codes count, never successful sign-ups. */
+export const MAX_BAD_CODES_PER_IP = 10;
+/** Wrong class codes from everyone together in an hour before all sign-ups by code pause. At this rate, guessing one
+ * 8-character code (36^8, about 2.8 × 10^12) would take millions of years. */
+export const MAX_BAD_CODES_PER_HOUR = 200;
+/** Sign-ups by class code accepted per hour: more than any class, few enough to stop a flood. */
+export const MAX_JOINS_PER_HOUR = 300;
+/** Days the "this browser has signed up" cookie lasts at most (it also ends the day after the experiment's last day). */
+export const REMEMBER_DAYS = 180;
+export const REMEMBER_COOKIE = 'amybo_remote';
 
 export class RemoteError extends Error {
 	readonly status: number;
@@ -63,8 +92,53 @@ export class RemoteError extends Error {
 
 const truthy = (v: unknown) => v === true || v === 'on' || v === 'true' || v === '1' || v === 1;
 
+const CODE_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+export const CODE_LENGTH = 8;
+
+/** A random class code: 8 characters from A–Z and 0–9, each drawn evenly (36^8, about 2.8 × 10^12 possibilities). */
+export function newClassCode(): string {
+	let out = '';
+	while (out.length < CODE_LENGTH) {
+		const bytes = crypto.getRandomValues(new Uint8Array(16));
+		// 252 = 7 × 36: bytes above it would make some characters likelier than others.
+		for (const b of bytes) if (b < 252 && out.length < CODE_LENGTH) out += CODE_ALPHABET[b % 36];
+	}
+	return out;
+}
+
+/** A class code as typed or taken from a link: upper case, letters and digits only. '' when there is none. */
+export function cleanCode(v: unknown): string {
+	const s = String(v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+	return s.length >= 6 && s.length <= 16 ? s : '';
+}
+
+/** Names nobody may take: the bioreactor's log uses "remote user …" for people it cannot name, and "AMYBO admin". */
+const RESERVED = /^(remote user|amybo|admin|administrator|organiser|organizer|pioreactor|system)\b/;
+
+/**
+ * The public user name: 2 to 24 letters, digits, spaces, hyphens or underscores. Shown to everyone on the experiment and
+ * written in the bioreactor's log, so nothing that could be markup or an address. `key` (lower case) must be unique.
+ */
+export function checkPublicName(v: unknown): { name: string; key: string } {
+	const name = String(v ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim();
+	const n = [...name].length;
+	if (n < 2 || n > 24) throw new RemoteError('Choose a public name of 2 to 24 characters.', 400, 'public_name');
+	if (!/^[\p{L}\p{N} _-]+$/u.test(name)) throw new RemoteError('Use only letters, numbers, spaces, hyphens and underscores in your public name.', 400, 'public_name');
+	const key = name.toLowerCase();
+	if (RESERVED.test(key)) throw new RemoteError('That name is reserved. Please choose another.', 400, 'public_name');
+	return { name, key };
+}
+
+/** Whether a class code lets people sign up today: not revoked, and not past its last day (UK date). */
+export function codeIsLive(c: Pick<ClassCodeRow, 'expires_on' | 'revoked_at'>, now = new Date()): boolean {
+	return !c.revoked_at && ukToday(now) <= c.expires_on;
+}
+
 export interface ApplicationInput {
 	name: string;
+	nameKey: string;
+	/** The optional second box: share my email and my sign-in and time record with my course supervisor. */
+	supervisor: boolean;
 	email: string;
 	institution: string;
 	wish_experiment_id: number | null;
@@ -72,26 +146,27 @@ export interface ApplicationInput {
 	reason: string;
 }
 
-/** Checks and tidies the public form. `offered`: the ids of experiments the form may name. */
+/**
+ * Checks and tidies the public form: an email address (the sign-in), a public name, and consent to the log. Nothing else
+ * is asked for; institution, reason and a named experiment are kept if an older form sends them. `offered`: the ids of
+ * experiments the form may name; with exactly one on offer, that is the one applied for.
+ */
 export function checkApplication(input: Record<string, unknown>, offered: number[]): ApplicationInput {
-	if (!truthy(input.consent)) throw new RemoteError('Please tick the consent box to apply.', 400, 'consent');
-	const name = cleanLine(input.name, 120);
-	if (!name) throw new RemoteError('Please enter your name.', 400, 'name');
+	if (!truthy(input.consent)) throw new RemoteError('Please tick the box to agree to the log.', 400, 'consent');
 	const email = cleanText(input.email, 254)?.toLowerCase() ?? '';
 	if (!EMAIL_RE.test(email)) throw new RemoteError('Please enter a valid email address.', 400, 'email');
-	const institution = cleanLine(input.institution, 200);
-	if (!institution) throw new RemoteError('Please say where you study or work, and your course.', 400, 'institution');
-	const reason = cleanText(input.reason, 1500);
-	if (!reason) throw new RemoteError('Please say briefly why you would like access.', 400, 'reason');
+	const { name, key: nameKey } = checkPublicName(input.public_name ?? input.name);
+	const institution = cleanLine(input.institution, 200) ?? '';
+	const reason = cleanText(input.reason, 1500) ?? '';
 	const raw = input.experiment;
-	let wish_experiment_id: number | null = null;
+	let wish_experiment_id: number | null = offered.length === 1 ? offered[0] : null;
 	if (raw !== undefined && raw !== null && raw !== '' && raw !== 'other') {
 		const n = Number(raw);
 		if (!Number.isInteger(n) || !offered.includes(n)) throw new RemoteError('Please choose an experiment from the list.', 400, 'experiment');
 		wish_experiment_id = n;
-	}
+	} else if (raw === 'other') wish_experiment_id = null;
 	const wish_text = cleanLine(input.experiment_other, 200);
-	return { name, email, institution, wish_experiment_id, wish_text, reason };
+	return { name, nameKey, supervisor: truthy(input.supervisor), email, institution, wish_experiment_id, wish_text, reason };
 }
 
 /** A Pi's public address: a lower-case DNS name with at least three labels (it lives under one of our zones). */

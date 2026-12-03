@@ -35,7 +35,9 @@ const outbox = (env, to) => env.DB.raw.prepare('SELECT to_addr, subject, text_bo
 const tokenIn = (text, purpose) => new RegExp(`/remote/${purpose}/\\?t=(\\S+)`).exec(text)?.[1];
 const row = (env, email) => env.DB.raw.prepare('SELECT * FROM remote_applications WHERE email = ?').get(email);
 const glasgow = (env) => env.DB.raw.prepare(`SELECT * FROM remote_experiments WHERE id = 1`).get();
-const form = (over = {}) => ({ name: 'Sam Student', email: 'sam@example.ac.uk', institution: 'University of Glasgow, Alternative Protein', experiment: 'other', experiment_other: 'Glasgow 2026', reason: 'To run the growth experiment from home.', consent: true, 'cf-turnstile-response': 'ok', ...over });
+// Public names are unique, so every other address gets its own.
+const nameFor = (email) => (!email || email === 'sam@example.ac.uk' ? 'Sam Student' : email.replace(/@.*/, '').replace(/[^a-z0-9]/gi, ' ') + ' ' + email.replace(/.*@/, '').split('.')[0]);
+const form = (over = {}) => ({ name: nameFor(over.email), email: 'sam@example.ac.uk', institution: 'University of Glasgow, Alternative Protein', experiment: 'other', experiment_other: 'Glasgow 2026', reason: 'To run the growth experiment from home.', consent: true, 'cf-turnstile-response': 'ok', ...over });
 
 /** Applies and confirms; returns the application row. */
 async function confirmed(env, email = 'sam@example.ac.uk') {
@@ -86,10 +88,11 @@ const saveGlasgow = (env, over = {}) => {
 };
 
 test('the form: consent, a valid address and the required fields; only listed experiments', () => {
-	assert.throws(() => core.checkApplication(form({ consent: false }), []), /consent/);
+	assert.throws(() => core.checkApplication(form({ consent: false }), []), /agree to the log/);
 	assert.throws(() => core.checkApplication(form({ email: 'nope' }), []), /valid email/);
-	assert.throws(() => core.checkApplication(form({ institution: '  ' }), []), /study or work/);
-	assert.throws(() => core.checkApplication(form({ reason: '' }), []), /why/);
+	// Only an email address, a public name and consent are asked for now.
+	assert.equal(core.checkApplication({ email: 'a@b.org', public_name: 'Ada L', consent: true }, [1]).wish_experiment_id, 1, 'one experiment on offer: that one');
+	for (const bad of ['A', 'x'.repeat(25), 'a@b.org', '<b>Sam</b>', 'Sam\u0000', 'remote user 1a2b3c', 'AMYBO admin']) assert.throws(() => core.checkApplication(form({ name: bad }), []), /public name|reserved/, bad);
 	assert.throws(() => core.checkApplication(form({ experiment: '7' }), [1]), /from the list/);
 	const ok = core.checkApplication(form({ email: ' Sam@Example.AC.UK ', name: 'Sam\n Student', experiment: '1' }), [1]);
 	assert.deepEqual([ok.email, ok.name, ok.wish_experiment_id], ['sam@example.ac.uk', 'Sam Student', 1]);
@@ -190,7 +193,8 @@ test('assigning without the Cloudflare API: the list to paste, and access links 
 	const mail = outbox(env, 'sam@example.ac.uk').at(-1);
 	assert.match(mail.subject, /Your remote access: AEP remote users/);
 	assert.match(mail.text_body, /https:\/\/remote\.amybo\.org\//);
-	assert.match(mail.text_body, /only for signing in/);
+	assert.match(mail.text_body, /under your public name, "Sam Student"/);
+	assert.match(mail.text_body, /until the experiment ends, then delete them within 30 days/);
 	assert.ok(tokenIn(mail.text_body, 'withdraw'), 'with a withdraw link');
 	assert.equal((await call(env, server.postAdmin, { action: 'experiment.email_links', id: exp.id })).data.sent, 0, 'nobody is emailed twice');
 	// Unconfirmed applications cannot be assigned.
@@ -397,4 +401,265 @@ test('admin actions are checked', async () => {
 	assert.equal(r.status, 200);
 	assert.deepEqual((await call(env, server.getExperiments, undefined, 'GET')).data.experiments.map((e) => e.name), ['AEP remote users'], 'not offered on the form');
 	assert.equal((await call(env, server.postAdmin, { action: 'application.assign', id: 'missing', experiment_id: exp.id })).status, 404);
+});
+
+// ---------- class codes, public names, the cookie ----------
+
+async function callFrom(env, fn, body, ip = '192.0.2.1', cookie = '') {
+	const request = new Request('https://amybo.org/api/remote/x', { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': ip, ...(cookie ? { cookie } : {}) }, body: JSON.stringify(body) });
+	const res = await fn({ env, request, data: {} });
+	return { status: res.status, data: await res.json(), cookie: res.headers.get('set-cookie') };
+}
+const join = (over = {}) => ({ email: 'ada@example.ac.uk', public_name: 'Ada L', consent: true, supervisor: true, 'cf-turnstile-response': 'ok', ...over });
+async function withCode(env, over = {}) {
+	const r = await call(env, server.postAdmin, { action: 'code.create', id: glasgow(env).id, ...over });
+	assert.equal(r.status, 200, JSON.stringify(r.data));
+	return r.data.code;
+}
+
+test('class codes: 8 random characters from A–Z and 0–9; codes from links are tidied', () => {
+	const seen = new Set();
+	for (let i = 0; i < 500; i++) { const c = core.newClassCode(); assert.match(c, /^[A-Z0-9]{8}$/); seen.add(c); }
+	assert.equal(seen.size, 500, 'no repeats in 500 draws');
+	const chars = new Set([...seen].join(''));
+	assert.equal(chars.size, 36, 'every character is used');
+	assert.equal(core.cleanCode(' gj06-mu01 '), 'GJ06MU01');
+	assert.equal(core.cleanCode('abc'), '');
+	assert.equal(core.cleanCode(undefined), '');
+});
+
+test('a class code signs people up at once: on the Access policy, emailed the link, no approval; the answer never changes for a known address', async () => {
+	const cf = fakeCloudflare();
+	const env = apiEnv();
+	await saveGlasgow(env, { access_app_id: APP });
+	const code = await withCode(env);
+	let r = await callFrom(env, server.postJoin, join({ code: code.toLowerCase() }));
+	assert.deepEqual([r.status, r.data.ok, r.data.joined, r.data.ready, r.data.url], [200, true, true, true, 'https://remote.amybo.org/']);
+	assert.equal(r.cookie, null, 'no cookie unless the person asked for it');
+	const app = row(env, 'ada@example.ac.uk');
+	assert.deepEqual([app.status, app.experiment_id, app.public_name, app.name_key, app.via_code, app.institution, app.reason], ['approved', 1, 'Ada L', 'ada l', code, '', '']);
+	assert.deepEqual(access.emailsOf(cf.policy.include), ['ada@example.ac.uk', 'hello@amybo.org']);
+	assert.deepEqual(cf.lastPut.include[0], { email_domain: { domain: 'kept.example' } }, 'rules that are not single emails are sent back as they were');
+	assert.equal(cf.lastPut.id, undefined, 'read-only fields are not sent back');
+	const mail = outbox(env, 'ada@example.ac.uk').at(-1);
+	assert.match(mail.text_body, /public name, "Ada L"/);
+	assert.match(mail.text_body, /\/remote\/withdraw\/\?t=/);
+	assert.doesNotMatch(outbox(env, 'hello@amybo.org').map((m) => m.subject).join(), /application/, 'nothing for the organiser to approve');
+
+	// The same address again, with another name: the same answer, and the name in use is kept.
+	r = await callFrom(env, server.postJoin, join({ code, public_name: 'Somebody Else' }));
+	assert.deepEqual([r.status, r.data.joined, r.data.ready], [200, true, true]);
+	assert.equal(row(env, 'ada@example.ac.uk').public_name, 'Ada L');
+	assert.equal(outbox(env, 'ada@example.ac.uk').length, 1, 'and no second email');
+
+	// A second person: both on the policy.
+	r = await callFrom(env, server.postJoin, join({ code, email: 'bo@example.org', public_name: 'Bo' }));
+	assert.equal(r.status, 200);
+	assert.deepEqual(access.emailsOf(cf.policy.include), ['ada@example.ac.uk', 'bo@example.org', 'hello@amybo.org']);
+	assert.equal(glasgow(env).synced_emails, JSON.stringify(['ada@example.ac.uk', 'bo@example.org', 'hello@amybo.org']));
+});
+
+test('a duplicate public name is refused, whatever its case; names are 2 to 24 plain characters', async () => {
+	fakeCloudflare();
+	const env = apiEnv();
+	await saveGlasgow(env, { access_app_id: APP });
+	const code = await withCode(env);
+	assert.equal((await callFrom(env, server.postJoin, join({ code }))).status, 200);
+	let r = await callFrom(env, server.postJoin, join({ code, email: 'other@example.org', public_name: 'ADA  l' }));
+	assert.deepEqual([r.status, r.data.field], [409, 'public_name']);
+	assert.match(r.data.error, /already taken/);
+	assert.equal(row(env, 'other@example.org'), undefined);
+	for (const bad of ['A', 'x'.repeat(25), 'ada@example.org', '<i>Ada</i>', 'remote user 123abc']) {
+		r = await callFrom(env, server.postJoin, join({ code, email: 'other@example.org', public_name: bad }));
+		assert.deepEqual([r.status, r.data.field], [400, 'public_name'], bad);
+	}
+	// The same rule without a code (an application for approval by hand).
+	r = await callFrom(env, server.postApply, join({ email: 'third@example.org', public_name: 'ada l' }));
+	assert.deepEqual([r.status, r.data.field], [409, 'public_name']);
+	r = await callFrom(env, server.postApply, join({ email: 'third@example.org', public_name: 'Cy' }));
+	assert.equal(r.status, 200);
+	assert.deepEqual([row(env, 'third@example.org').status, row(env, 'third@example.org').public_name, row(env, 'third@example.org').wish_experiment_id], ['unconfirmed', 'Cy', 1]);
+});
+
+test('a wrong, revoked or expired code, or a closed experiment, signs nobody up; consent is needed', async () => {
+	fakeCloudflare();
+	const env = apiEnv();
+	await saveGlasgow(env, { access_app_id: APP });
+	const old = await withCode(env);
+	const code = await withCode(env, { expires_on: '2099-01-01' });
+	assert.notEqual(old, code);
+	const codes = env.DB.raw.prepare('SELECT * FROM remote_class_codes ORDER BY created_at').all();
+	assert.equal(codes.filter((c) => !c.revoked_at).length, 1, 'a new code revokes the one before');
+	assert.equal(codes.find((c) => c.code === old).expires_on, '2099-12-18', 'the expiry defaults to the last day of the course');
+	for (const bad of ['ZZZZ9999', old, '']) {
+		const r = await callFrom(env, bad ? server.postJoin : server.postJoin, join({ code: bad || 'NOTACODE' }), `198.51.100.${bad.length}`);
+		assert.deepEqual([r.status, r.data.field], [403, 'code'], bad);
+	}
+	assert.equal((await callFrom(env, server.postJoin, join({ code, consent: false }))).status, 400);
+	env.DB.raw.prepare(`UPDATE remote_class_codes SET expires_on = '2020-01-01' WHERE code = ?`).run(code);
+	assert.equal((await callFrom(env, server.postJoin, join({ code }), '198.51.100.9')).status, 403, 'expired');
+	env.DB.raw.prepare(`UPDATE remote_class_codes SET expires_on = '2099-01-01' WHERE code = ?`).run(code);
+	await saveGlasgow(env, { access_app_id: APP, status: 'planned' });
+	assert.equal((await callFrom(env, server.postJoin, join({ code }), '198.51.100.10')).status, 403, 'the experiment is not open');
+	await saveGlasgow(env, { access_app_id: APP });
+	assert.equal((await call(env, server.postAdmin, { action: 'code.revoke', code })).status, 200);
+	assert.equal((await callFrom(env, server.postJoin, join({ code }), '198.51.100.11')).status, 403, 'revoked');
+	assert.equal(row(env, 'ada@example.ac.uk'), undefined);
+	assert.equal((await call(env, server.postAdmin, { action: 'code.create', id: 1, expires_on: '2020-01-01' })).status, 400, 'a last day in the past');
+});
+
+test('wrong codes are rate-limited per address and overall; a right code is then refused too; only a keyed hash is stored', async () => {
+	fakeCloudflare();
+	const env = apiEnv();
+	await saveGlasgow(env, { access_app_id: APP });
+	const code = await withCode(env);
+	for (let i = 0; i < core.MAX_BAD_CODES_PER_IP; i++) assert.equal((await callFrom(env, server.postJoin, join({ code: 'WRONG' + String(i).padStart(3, '0') }), '203.0.113.5')).status, 403);
+	let r = await callFrom(env, server.postJoin, join({ code }), '203.0.113.5');
+	assert.deepEqual([r.status, r.data.field], [429, 'code']);
+	assert.equal(row(env, 'ada@example.ac.uk'), undefined, 'even the right code, from that address');
+	assert.equal((await callFrom(env, server.postJoin, join({ code }), '203.0.113.6')).status, 200, 'the rest of the lecture room (other addresses) still signs up');
+	const stored = env.DB.raw.prepare('SELECT * FROM remote_join_attempts').all();
+	assert.equal(stored.length, core.MAX_BAD_CODES_PER_IP, 'only wrong codes are counted');
+	assert.ok(stored.every((s) => !s.ip_key.includes('203.0.113')), 'never the address itself');
+	// Everyone together.
+	const ins = env.DB.raw.prepare('INSERT INTO remote_join_attempts (ip_key, at) VALUES (?, ?)');
+	for (let i = 0; i < core.MAX_BAD_CODES_PER_HOUR; i++) ins.run(`k${i}`, new Date().toISOString());
+	r = await callFrom(env, server.postJoin, join({ code, email: 'bo@example.org', public_name: 'Bo' }), '203.0.113.7');
+	assert.equal(r.status, 429);
+	// An hour later they count no more, and the cron Worker deletes them after a day.
+	env.DB.raw.prepare(`UPDATE remote_join_attempts SET at = ?`).run(new Date(Date.now() - 2 * 3600e3).toISOString());
+	assert.equal((await callFrom(env, server.postJoin, join({ code, email: 'bo@example.org', public_name: 'Bo' }), '203.0.113.5')).status, 200);
+	await server.purge(env, new Date(Date.now() + 2 * 864e5));
+	assert.equal(env.DB.raw.prepare('SELECT COUNT(*) AS n FROM remote_join_attempts').get().n, 0);
+});
+
+test('many people signing up at once: the last write to the Access policy is the full list', async () => {
+	const cf = fakeCloudflare();
+	const env = apiEnv();
+	await saveGlasgow(env, { access_app_id: APP });
+	const code = await withCode(env);
+	const people = Array.from({ length: 12 }, (_, i) => ({ email: `s${i}@example.org`, public_name: `Student ${i}` }));
+	const rs = await Promise.all(people.map((p, i) => callFrom(env, server.postJoin, join({ code, ...p }), `203.0.113.${i}`)));
+	assert.ok(rs.every((r) => r.status === 200 && r.data.ready));
+	const want = ['hello@amybo.org', ...people.map((p) => p.email)].sort();
+	assert.deepEqual(access.emailsOf(cf.policy.include), want);
+	assert.equal(glasgow(env).synced_emails, JSON.stringify(want));
+});
+
+test('the cookie: only when asked for; with it /remote goes straight to the bioreactor; ?form and an ended experiment show the page', async () => {
+	fakeCloudflare();
+	const env = apiEnv({ DEV_MODE: 'false', RESEND_API_KEY: '' });
+	env.DEV_MODE = 'true';
+	await saveGlasgow(env, { access_app_id: APP });
+	const code = await withCode(env);
+	let r = await callFrom(env, server.postJoin, join({ code, remember: true }));
+	assert.match(r.cookie, /^amybo_remote=1; Max-Age=\d+; Path=\/remote; SameSite=Lax$/);
+	const seconds = Number(/Max-Age=(\d+)/.exec(r.cookie)[1]);
+	assert.ok(seconds <= core.REMEMBER_DAYS * 86400 && seconds > 86400);
+	assert.match((await callFrom({ ...env, DEV_MODE: 'false' }, server.postRemember, { remember: true })).cookie, /; Secure$/, 'Secure on the live site');
+
+	const gate = async (path, cookie) => server.remoteGate({ env, request: new Request(`https://amybo.org${path}`, { headers: cookie ? { cookie } : {} }), next: async () => new Response('the page', { headers: { 'content-type': 'text/html' } }) });
+	let res = await gate('/remote/', 'other=1; amybo_remote=1');
+	assert.deepEqual([res.status, res.headers.get('location'), res.headers.get('cache-control')], [302, 'https://remote.amybo.org/', 'no-store']);
+	assert.equal((await gate(`/remote?${code}`, 'amybo_remote=1')).status, 302, 'a returning visit by the class link too');
+	assert.equal(await (await gate('/remote/')).text(), 'the page', 'no cookie: the page');
+	assert.equal(await (await gate('/remote/?form', 'amybo_remote=1')).text(), 'the page');
+	assert.equal(await (await gate('/remote/', 'amybo_remote=https://evil.example')).text(), 'the page', 'the cookie holds only a number; the address comes from the database');
+	assert.equal((await gate('/remote/', 'amybo_remote=999')).status, 200);
+
+	// Consent later, from the sign-in step; and forgetting.
+	r = await callFrom(env, server.postRemember, { remember: true });
+	assert.deepEqual([r.data.url, /^amybo_remote=1; /.test(r.cookie)], ['https://remote.amybo.org/', true]);
+	r = await callFrom(env, server.postRemember, { remember: false });
+	assert.match(r.cookie, /^amybo_remote=; Max-Age=0; /);
+
+	// The experiment ends: the page again, and the cookie is cleared.
+	await call(env, server.postAdmin, { action: 'experiment.end', id: 1, confirm: true });
+	res = await gate('/remote/', 'amybo_remote=1');
+	assert.equal(res.status, 200);
+	assert.match(res.headers.get('set-cookie'), /^amybo_remote=; Max-Age=0/);
+	assert.equal((await callFrom(env, server.postRemember, { remember: true })).status, 409);
+	assert.equal(env.DB.raw.prepare('SELECT COUNT(*) AS n FROM remote_class_codes').get().n, 0, 'ending the experiment deletes its codes');
+	assert.equal(glasgow(env).ends_on <= core.ukToday(), true, 'ended early: today is its last day, so records go 30 days from now');
+});
+
+test('removing someone who signed up by code takes them off the policy and stops them signing up again; an earlier application is settled by the code', async () => {
+	const cf = fakeCloudflare();
+	const env = apiEnv();
+	await saveGlasgow(env, { access_app_id: APP });
+	const code = await withCode(env);
+	await callFrom(env, server.postJoin, join({ code }));
+	const r = await call(env, server.postAdmin, { action: 'application.reject', id: row(env, 'ada@example.ac.uk').id });
+	assert.equal(r.status, 200);
+	assert.deepEqual(access.emailsOf(cf.policy.include), ['hello@amybo.org']);
+	assert.deepEqual(cf.revokedUsers, ['ada@example.ac.uk']);
+	const again = await callFrom(env, server.postJoin, join({ code }));
+	assert.equal(again.status, 200, 'the same answer');
+	assert.equal(row(env, 'ada@example.ac.uk').status, 'rejected');
+	assert.deepEqual(access.emailsOf(cf.policy.include), ['hello@amybo.org'], 'but still not let in');
+	// Applied without a code, confirmed, waiting: then the code arrives.
+	const waiting = await confirmed(env, 'wait@example.org');
+	assert.equal(waiting.status, 'pending');
+	await callFrom(env, server.postJoin, join({ code, email: 'wait@example.org', public_name: 'Wait No More' }));
+	assert.deepEqual([row(env, 'wait@example.org').status, row(env, 'wait@example.org').public_name, row(env, 'wait@example.org').id], ['approved', 'Wait No More', waiting.id]);
+	assert.deepEqual(access.emailsOf(cf.policy.include), ['hello@amybo.org', 'wait@example.org']);
+});
+
+test('the admin page: its script parses; the class code with its link and QR code; who signed up; the sync line', async () => {
+	fakeCloudflare();
+	const env = apiEnv();
+	const adminPage = await import('../functions/admin/remote/index.ts');
+	const render = async () => (await adminPage.onRequestGet({ env, request: new Request('https://amybo.org/admin/remote/'), data: {} })).text();
+	let html = await render();
+	assert.match(html, /id="sync" class="bad">Access policy NOT in sync for: AEP remote users/);
+	assert.match(html, /No live code/);
+	await saveGlasgow(env, { access_app_id: APP });
+	const code = await withCode(env);
+	await callFrom(env, server.postJoin, join({ code }));
+	html = await render();
+	// A line break inside a quoted string once stopped every button on this page: the script must parse.
+	const script = /<script>([\s\S]*)<\/script>/.exec(html)[1];
+	assert.doesNotThrow(() => new Function(script));
+	assert.match(html, /id="sync" class="ok">Access policy in sync/);
+	assert.ok(html.includes(`<b class="big">${code}</b>`));
+	assert.ok(html.includes(`value="https://amy.bo/remote?${code}"`), 'the short link on the live site');
+	assert.match(html, /<div class="qr"><svg /);
+	assert.match(html, /<b>Ada L<\/b><\/td><td data-l="Email">ada@example\.ac\.uk/);
+	assert.match(html, /1 signed up with it/);
+	assert.match(html, /data-act="application\.reject"[^>]*>Remove</);
+	assert.match(html, /data-act="code\.revoke"/);
+});
+
+test('sharing with the course supervisor: a second box, required or optional per class code; the consent is recorded with its time', async () => {
+	fakeCloudflare();
+	const env = apiEnv();
+	await saveGlasgow(env, { access_app_id: APP });
+	const code = await withCode(env);
+	assert.equal(env.DB.raw.prepare('SELECT require_supervisor FROM remote_class_codes WHERE code = ?').get(code).require_supervisor, 1, 'required unless the organiser says otherwise');
+	let r = await callFrom(env, server.postJoin, join({ code, supervisor: false }));
+	assert.deepEqual([r.status, r.data.field], [400, 'supervisor']);
+	assert.match(r.data.error, /second box/);
+	assert.doesNotMatch(r.data.error, /Jed|Martin/, 'nobody is named');
+	assert.equal(row(env, 'ada@example.ac.uk'), undefined);
+	assert.equal(env.DB.raw.prepare('SELECT COUNT(*) AS n FROM remote_join_attempts').get().n, 0, 'not counted as a wrong code');
+	r = await callFrom(env, server.postJoin, join({ code }));
+	assert.equal(r.status, 200);
+	assert.match(row(env, 'ada@example.ac.uk').supervisor_consent_at, /^20\d\d-/);
+	// Optional: by the organiser's switch on the live code, or when the code is made.
+	assert.equal((await call(env, server.postAdmin, { action: 'code.supervisor', code, required: false })).status, 200);
+	r = await callFrom(env, server.postJoin, join({ code, email: 'bo@example.org', public_name: 'Bo', supervisor: false }));
+	assert.equal(r.status, 200);
+	assert.equal(row(env, 'bo@example.org').supervisor_consent_at, null);
+	const optional = await withCode(env, { require_supervisor: false });
+	assert.equal(env.DB.raw.prepare('SELECT require_supervisor FROM remote_class_codes WHERE code = ?').get(optional).require_supervisor, 0);
+	// Without a code it is always optional, and recorded when given.
+	await callFrom(env, server.postApply, join({ email: 'cy@example.org', public_name: 'Cy', supervisor: false }));
+	await callFrom(env, server.postApply, join({ email: 'di@example.org', public_name: 'Di' }));
+	assert.equal(row(env, 'cy@example.org').supervisor_consent_at, null);
+	assert.ok(row(env, 'di@example.org').supervisor_consent_at);
+	const adminPage = await import('../functions/admin/remote/index.ts');
+	const html = await (await adminPage.onRequestGet({ env, request: new Request('https://amybo.org/admin/remote/'), data: {} })).text();
+	assert.match(html, /the box is <b>optional<\/b>/);
+	assert.match(html, /csv=supervisor&amp;experiment=1" download>Export for the supervisor \(CSV\)<\/a>: only the 1 who agreed/);
+	assert.doesNotThrow(() => new Function(/<script>([\s\S]*)<\/script>/.exec(html)[1]));
 });
