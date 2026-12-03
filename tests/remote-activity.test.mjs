@@ -66,10 +66,10 @@ test('action records go 30 days after the last day; records for no known Pi afte
 	const env = setup();
 	await post(env, act({ at: '2026-12-02T10:00:00Z' }));
 	env.DB.raw.prepare(`INSERT INTO remote_actions (hostname, email, at, method, path, summary, verified, received_at) VALUES ('gone.amybo.org', 'a@b.org', '2026-06-01T00:00:00Z', 'POST', '/x', 'x', 1, '2026-06-01T00:00:00Z')`).run();
-	let r = await server.purge(env, new Date('2027-01-17T12:00:00Z'));
+	let r = await server.purge(env, new Date('2027-01-16T12:00:00Z'));
 	assert.equal(rows(env).filter((x) => x.hostname === 'remote.amybo.org').length, 1, 'kept to the 30th day after the last day');
 	assert.equal(r.actions, 1, 'the orphan, 180 days on');
-	r = await server.purge(env, new Date('2027-01-18T12:00:00Z'));
+	r = await server.purge(env, new Date('2027-01-17T12:00:00Z'));
 	assert.equal(r.actions, 1);
 	assert.equal(rows(env).length, 0);
 });
@@ -95,11 +95,40 @@ test('the admin page: one row per person with sign-ins, name and last change; Cl
 	assert.match(html, /started od_reading on mn01/);
 	assert.match(html, /2 change\(s\) recorded/);
 	assert.doesNotMatch(html, /198\.51\.100\.8/, 'sign-ins to other applications are not listed under the Pi');
-	assert.match(html, /records deleted 2027-01-18/);
+	assert.match(html, /records deleted 2027-01-17/);
 	globalThis.fetch = async () => new Response(JSON.stringify({ success: false, errors: [{ code: 10000, message: 'Authentication error' }] }), { status: 403 });
 	html = await (await activity.activityPage(env)).text();
 	assert.match(html, /Access: Audit Logs Read/);
 	assert.match(html, /started od_reading/, 'the Pi\'s records still show');
 	html = await (await activity.activityPage(setup())).text();
 	assert.match(html, /CF_ACCESS_API_TOKEN and CF_ACCOUNT_ID are not set/);
+});
+
+test('names for the Pi: public names keyed by the SHA-256 of the email, never an address; its own token only', async () => {
+	const env = setup();
+	const sha = (e) => createHash('sha256').update(e).digest('hex');
+	const ins = env.DB.raw.prepare(`INSERT INTO remote_applications (id, name, public_name, name_key, email, institution, reason, status, experiment_id, consent_at, created_at, updated_at) VALUES (?,?,?,?,?,'','',?,?,'x','x','x')`);
+	ins.run('a'.repeat(22), 'Ada L', 'Ada L', 'ada l', 'ada@example.ac.uk', 'approved', 1);
+	ins.run('b'.repeat(22), 'Gone', 'Gone', 'gone', 'gone@example.org', 'rejected', null);
+	const get = async (host, token = TOKEN) => {
+		const res = await activity.getNames({ env, request: new Request(`https://amybo.org/api/remote/names?hostname=${host}`, { headers: token ? { authorization: `Bearer ${token}` } : {} }), data: {} });
+		return { status: res.status, data: await res.json(), text: '' };
+	};
+	const r = await get('Remote.amybo.org');
+	assert.equal(r.status, 200);
+	assert.deepEqual(r.data.names, { [sha('hello@amybo.org')]: 'AMYBO admin', [sha('ada@example.ac.uk')]: 'Ada L' });
+	assert.deepEqual([r.data.hostname, r.data.ends_on, r.data.keep_days], ['remote.amybo.org', '2026-12-18', 30]);
+	assert.doesNotMatch(JSON.stringify(r.data), /@/, 'no address in the answer');
+	assert.equal((await get('remote.amybo.org', '')).status, 401);
+	assert.equal((await get('remote.amybo.org', 'x'.repeat(40))).status, 401);
+	assert.equal((await get('other.amybo.org')).status, 400);
+});
+
+test('the admin activity page shows the public name with the email', async () => {
+	const env = setup();
+	env.DB.raw.prepare(`INSERT INTO remote_applications (id, name, public_name, name_key, email, institution, reason, status, experiment_id, consent_at, created_at, updated_at) VALUES (?,?,?,?,?,'','','approved',1,'x','x','x')`).run('a'.repeat(22), 'Ada L', 'Ada L', 'ada l', 'sam@example.ac.uk');
+	await post(env, act());
+	const html = await (await activity.activityPage(env)).text();
+	assert.match(html, /<b>Ada L<\/b><\/td><td data-l="Email">sam@example\.ac\.uk/);
+	assert.match(html, /kept until the experiment ends, then deleted within 30 days/);
 });

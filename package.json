@@ -26,7 +26,8 @@
     "test:unit": "node --test tests/forum.test.mjs tests/glasgow.test.mjs tests/glasgow-frozen.test.mjs tests/glasgow-types.test.mjs tests/remote.test.mjs tests/remote-activity.test.mjs eventsandeye/tests/markdown.test.mjs workers/amy-bo/index.test.mjs",
     "review": "node scripts/review.mjs",
     "build:test": "PUBLIC_TURNSTILE_ALLOW_TEST_KEY=true astro build",
-    "test:links": "node tests/links.e2e.mjs"
+    "test:links": "node tests/links.e2e.mjs",
+    "test:remote": "node tests/remote.e2e.mjs"
   },
   "dependencies": {
     "@astrojs/alpinejs": "^0.4.8",
@@ -36,6 +37,7 @@
     "@tailwindcss/vite": "^4.1.10",
     "alpinejs": "^3.14.9",
     "astro": "^5.6.1",
+    "qrcode-generator": "^1.4.4",
     "sharp": "^0.34.5",
     "simple-icons": "^16.33.0",
     "tailwindcss": "^4.1.10"

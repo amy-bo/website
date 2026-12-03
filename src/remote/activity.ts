@@ -13,7 +13,7 @@
 // retention policy.
 import { cleanLine, EMAIL_RE, escapeHtml as esc, nowIso } from '../../eventsandeye/src/util';
 import { accessApiReady, AccessSyncError, cf } from './access';
-import { type ApplicationRow, type ExperimentRow, RemoteError } from './core';
+import { adminEmails, type ApplicationRow, type ExperimentRow, RemoteError } from './core';
 import { type Ctx, type Env as ServerEnv, handle } from './server';
 
 export interface Env extends ServerEnv {
@@ -124,6 +124,29 @@ export const postActions = handle(async (ctx: Ctx) => {
 	return { ok: true, stored: rows.length, ends_on, keep_days: KEEP_ACTIONS_DAYS };
 });
 
+/** The name the bioreactor's log shows for the organisers, who have no application of their own. */
+export const ADMIN_PUBLIC_NAME = 'AMYBO admin';
+
+/**
+ * GET /api/remote/names?hostname=…, from a Pi's audit proxy (the same bearer token as the action records): the public
+ * user name of everyone let in to that Pi, keyed by the SHA-256 of their email address, so the Pi can write names
+ * instead of addresses in the bioreactor's log without holding a list of addresses. Also the experiment's last day.
+ */
+export const getNames = handle(async (ctx: Ctx) => {
+	const env = ctx.env as Env;
+	if (!(env.REMOTE_AUDIT_TOKEN_SHA256 ?? '').trim()) throw new RemoteError('Action records are not set up (REMOTE_AUDIT_TOKEN_SHA256).', 503);
+	if (!(await auditTokenOk(env, ctx.request))) throw new RemoteError('Not authorised.', 401);
+	const hostname = (new URL(ctx.request.url).searchParams.get('hostname') ?? '').trim().toLowerCase();
+	const exp = await env.DB.prepare('SELECT * FROM remote_experiments WHERE lower(hostname) = ?').bind(hostname).first<ExperimentRow>();
+	if (!exp) throw new RemoteError('Unknown hostname.', 400, 'hostname');
+	const rows = (await env.DB.prepare(`SELECT email, public_name FROM remote_applications WHERE experiment_id = ? AND status = 'approved' AND public_name IS NOT NULL`).bind(exp.id).all<{ email: string; public_name: string }>()).results;
+	const sha = async (email: string) => hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(email.trim().toLowerCase())));
+	const names: Record<string, string> = {};
+	for (const e of adminEmails(env)) names[await sha(e)] = ADMIN_PUBLIC_NAME;
+	for (const r of rows) names[await sha(r.email)] = r.public_name;
+	return { ok: true, hostname: exp.hostname.toLowerCase(), names, ends_on: exp.ends_on, keep_days: KEEP_ACTIONS_DAYS };
+});
+
 // ---------- the admin page ----------
 
 export interface SignIn {
@@ -180,7 +203,7 @@ export interface PersonRow {
 }
 
 /** One row per person seen for an experiment: assigned, signed in, or recorded changing something. */
-export function people(exp: ExperimentRow, apps: ApplicationRow[], actions: ActionRow[], signIns: SignIn[], users: AccessUser[]): PersonRow[] {
+export function people(exp: ExperimentRow, apps: ApplicationRow[], actions: ActionRow[], signIns: SignIn[], users: AccessUser[], admins = new Set<string>()): PersonRow[] {
 	const mine = signIns.filter((s) => forExperiment(s, exp));
 	const acts = actions.filter((a) => a.hostname === exp.hostname.toLowerCase());
 	const emails = new Set<string>([
@@ -195,7 +218,7 @@ export function people(exp: ExperimentRow, apps: ApplicationRow[], actions: Acti
 		const u = userBy.get(email);
 		return {
 			email,
-			name: byEmail.get(email)?.name ?? u?.name ?? '',
+			name: byEmail.get(email)?.public_name ?? byEmail.get(email)?.name ?? (admins.has(email) ? ADMIN_PUBLIC_NAME : ''),
 			signIns: mine.filter((s) => s.email === email).sort((a, b) => b.at.localeCompare(a.at)),
 			lastLogin: u?.last_successful_login ?? null,
 			lastAction: mineActs[0] ?? null,
@@ -217,26 +240,27 @@ export async function activityPage(env: Env): Promise<Response> {
 	const apps = appsR.results as unknown as ApplicationRow[];
 	const actions = actsR.results as unknown as ActionRow[];
 	const cfData = await cloudflareActivity(env);
-	const names = new Map(apps.map((a) => [a.email.toLowerCase(), a.name]));
+	const admins = new Set(adminEmails(env));
+	const names = new Map<string, string>([...[...admins].map((e) => [e, ADMIN_PUBLIC_NAME] as [string, string]), ...apps.map((a) => [a.email.toLowerCase(), a.public_name ?? a.name] as [string, string])]);
 
 	const blocks = exps.map((e) => {
-		const rows = people(e, apps, actions, cfData.signIns, cfData.users).map((p) => {
+		const rows = people(e, apps, actions, cfData.signIns, cfData.users, admins).map((p) => {
 			const ins = p.signIns.slice(0, 3).map((s) => `${when(s.at)} UTC<br><small>${esc(s.ip)}${s.country ? ` · ${esc(s.country)}` : ''}${s.allowed ? '' : ' · <span class="bad">refused</span>'}</small>`).join('<br>');
 			const more = p.signIns.length > 3 ? `<br><small>and ${p.signIns.length - 3} earlier</small>` : '';
 			const act = p.lastAction ? `${when(p.lastAction.at)} UTC<br>${esc(p.lastAction.summary)}${p.lastAction.verified ? '' : ' <small class="bad">(identity not verified)</small>'}<br><small>${p.actions} change(s) recorded</small>` : '<small>none recorded</small>';
-			return `<tr><td data-l="Email">${esc(p.email)}</td><td data-l="Name">${esc(p.name)}</td><td data-l="Sign-ins here">${ins || '<small>none in the log</small>'}${more}</td><td data-l="Last sign-in (any)">${p.lastLogin ? `${when(p.lastLogin)} UTC` : ''}</td><td data-l="Last change">${act}</td></tr>`;
+			return `<tr><td data-l="Public name"><b>${esc(p.name)}</b></td><td data-l="Email">${esc(p.email)}</td><td data-l="Sign-ins here">${ins || '<small>none in the log</small>'}${more}</td><td data-l="Last sign-in (any)">${p.lastLogin ? `${when(p.lastLogin)} UTC` : ''}</td><td data-l="Last change">${act}</td></tr>`;
 		}).join('');
-		return `<section class="exp"><h3>${esc(e.name)} <small>${esc(e.hostname)} · ${esc(e.status)}${e.ends_on ? ` · last day ${esc(e.ends_on)}, records deleted ${esc(new Date(Date.parse(`${e.ends_on}T00:00:00Z`) + (KEEP_ACTIONS_DAYS + 1) * 864e5).toISOString().slice(0, 10))}` : ''}</small></h3>
-<div class="scroll"><table class="cards"><thead><tr><th>Email</th><th>Name</th><th>Sign-ins to this Pi (Cloudflare; newest 3)</th><th>Last Cloudflare sign-in (any app)</th><th>Last change</th></tr></thead><tbody>${rows || '<tr><td colspan="5">Nobody yet.</td></tr>'}</tbody></table></div></section>`;
+		return `<section class="exp"><h3>${esc(e.name)} <small>${esc(e.hostname)} · ${esc(e.status)}${e.ends_on ? ` · last day ${esc(e.ends_on)}, records deleted ${esc(new Date(Date.parse(`${e.ends_on}T00:00:00Z`) + KEEP_ACTIONS_DAYS * 864e5).toISOString().slice(0, 10))}` : ''}</small></h3>
+<div class="scroll"><table class="cards"><thead><tr><th>Public name</th><th>Email</th><th>Sign-ins to this Pi (Cloudflare; newest 3)</th><th>Last Cloudflare sign-in (any app)</th><th>Last change</th></tr></thead><tbody>${rows || '<tr><td colspan="5">Nobody yet.</td></tr>'}</tbody></table></div></section>`;
 	}).join('');
 
-	const recent = actions.slice(0, 200).map((a) => `<tr><td data-l="When (UTC)">${when(a.at)}</td><td data-l="Who">${esc(a.email)}${names.get(a.email) ? `<br><small>${esc(names.get(a.email)!)}</small>` : ''}</td><td data-l="What">${esc(a.summary)}${a.verified ? '' : ' <small class="bad">(identity not verified)</small>'}</td><td data-l="Pioreactor">${esc(a.unit ?? '')}${a.experiment ? `<br><small>${esc(a.experiment)}</small>` : ''}</td><td data-l="Pi / result"><small>${esc(a.hostname)}<br>${esc(String(a.status ?? ''))}</small></td></tr>`).join('');
+	const recent = actions.slice(0, 200).map((a) => `<tr><td data-l="When (UTC)">${when(a.at)}</td><td data-l="Who">${names.get(a.email) ? `<b>${esc(names.get(a.email)!)}</b><br>` : ''}<small>${esc(a.email)}</small></td><td data-l="What">${esc(a.summary)}${a.verified ? '' : ' <small class="bad">(identity not verified)</small>'}</td><td data-l="Pioreactor">${esc(a.unit ?? '')}${a.experiment ? `<br><small>${esc(a.experiment)}</small>` : ''}</td><td data-l="Pi / result"><small>${esc(a.hostname)}<br>${esc(String(a.status ?? ''))}</small></td></tr>`).join('');
 
 	const body = `<!doctype html><html lang="en-GB"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Remote access: activity</title>
 <style>${STYLE}</style>
 <p><a href="/admin/remote/">← Remote access</a></p>
 <h1>Who signed in, and what they changed</h1>
-<p class="help">Only the admins can see this page. Sign-ins (time, IP address, country) come from Cloudflare Access's own log; changes come from each Pi's audit proxy, which also writes them into the Pioreactor's experiment log under the person's email. Change records are deleted ${KEEP_ACTIONS_DAYS} days after the experiment's last day. Times are UTC.</p>
+<p class="help">Only the admins can see this page. Sign-ins (time, IP address, country) come from Cloudflare Access's own log; changes come from each Pi's audit proxy, which also writes them into the Pioreactor's experiment log under the person's public name (never their email address: that is only on this page). Records are kept until the experiment ends, then deleted within ${KEEP_ACTIONS_DAYS} days. Times are UTC.</p>
 ${cfData.errors.map((m) => `<p class="bad">${esc(m)}</p>`).join('')}
 <h2>People</h2>
 ${blocks || '<p>No experiments yet.</p>'}

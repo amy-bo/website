@@ -16,7 +16,12 @@ export interface AccessEnv {
 	CF_ACCOUNT_ID?: string;
 	/** The admin pages' Access application: never written to. */
 	ACCESS_AUD?: string;
+	DEV_MODE?: string;
+	/** Local tests only (ignored unless DEV_MODE is "true"): a stand-in for Cloudflare's API. */
+	CF_API_BASE?: string;
 }
+
+const apiBase = (env: AccessEnv) => (env.DEV_MODE === 'true' && env.CF_API_BASE ? env.CF_API_BASE.replace(/\/$/, '') : API);
 
 export const accessApiReady = (env: AccessEnv) => !!(env.CF_ACCESS_API_TOKEN?.trim() && /^[0-9a-f]{32}$/i.test(env.CF_ACCOUNT_ID?.trim() ?? ''));
 
@@ -42,7 +47,7 @@ interface App {
 export class AccessSyncError extends Error {}
 
 export async function cf<T>(env: AccessEnv, method: string, path: string, body?: unknown): Promise<T> {
-	const res = await fetch(`${API}/accounts/${env.CF_ACCOUNT_ID!.trim()}${path}`, {
+	const res = await fetch(`${apiBase(env)}/accounts/${env.CF_ACCOUNT_ID!.trim()}${path}`, {
 		method,
 		headers: { authorization: `Bearer ${env.CF_ACCESS_API_TOKEN!.trim()}`, ...(body ? { 'content-type': 'application/json' } : {}) },
 		body: body ? JSON.stringify(body) : undefined,
@@ -88,7 +93,9 @@ const READ_ONLY = new Set(['id', 'uid', 'created_at', 'updated_at', 'app_count',
 /** Replaces the policy's email rules with `emails`, keeping everything else. */
 export function policyBody(policy: Policy, emails: string[]): Record<string, unknown> {
 	const body: Record<string, unknown> = {};
-	for (const [k, v] of Object.entries(policy)) if (!READ_ONLY.has(k) && v !== null && v !== undefined) body[k] = v;
+	// Empty objects (Cloudflare returns connection_rules: {} for a policy without any) are left out: there is nothing to keep.
+	const empty = (v: unknown) => !!v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v as object).length === 0;
+	for (const [k, v] of Object.entries(policy)) if (!READ_ONLY.has(k) && v !== null && v !== undefined && !empty(v)) body[k] = v;
 	body.include = [...(policy.include ?? []).filter((r) => !isEmailRule(r)), ...emails.map((email) => ({ email: { email } }))];
 	return body;
 }
