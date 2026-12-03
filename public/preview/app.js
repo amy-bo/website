@@ -419,7 +419,9 @@
     navPlayer(full);
   }
   function navPlayer(full) {
-    try { player.iframe.contentWindow.location.replace('player.html#' + full); }
+    // only the fragment changes, on the player's own current address: the host redirects player.html to player, and a changed
+    // path would reload the whole player (a bare '#...' would resolve against this page, not the player)
+    try { var loc = player.iframe.contentWindow.location; loc.replace(loc.href.split('#')[0] + '#' + full); }
     catch (e) { player.iframe.src = 'player.html#' + full; }
   }
   function waitFor() {

@@ -81,6 +81,12 @@ To remove it:
 2. Animations: copy the new `Training/animations/player.html` over `player.html` unchanged. Never edit it here.
 3. Upload the replaced files. The site fetches `data/*.json` without caching, so the change shows on the next page load.
 
+## Publishing
+
+"Upload" above means: put this folder at `public/preview/` on the branch `aep02-training-preview` of the website repository and push that branch. The repository's deploy workflow publishes every pushed branch to its own Pages address without an approval step (here `https://aep02-training-preview.amybo-4p1.pages.dev/preview/`), marked `noindex`. That branch is never merged to main, so no video enters main's history. The short address (`/preview` on the main site, a temporary redirect to the address above) is a separate small change on main.
+
+Before any video is published, look at a contact sheet of the whole take: no desktop, browser window, network address, typed text or notification on screen. Cut or leave out anything doubtful.
+
 ## Local test
 
 ```sh
