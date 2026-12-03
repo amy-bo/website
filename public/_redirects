@@ -65,6 +65,10 @@
 /index.xml  /  301
 /docs/index.xml  /projects/  301
 /event    /events/next    302
+# AEP0.2 training preview, unlisted, for review (also amy.bo/preview through the amy.bo Worker's fall-through).
+# The preview lives on the aep02-training-preview branch alias (never merged). Repoint or remove after the review.
+/preview    https://aep02-training-preview.amybo-4p1.pages.dev/preview/    302
+/preview/   https://aep02-training-preview.amybo-4p1.pages.dev/preview/    302
 /mission/ /about/ 301
 /mission /about/ 301
 
