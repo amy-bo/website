@@ -410,7 +410,7 @@ async function callFrom(env, fn, body, ip = '192.0.2.1', cookie = '') {
 	const res = await fn({ env, request, data: {} });
 	return { status: res.status, data: await res.json(), cookie: res.headers.get('set-cookie') };
 }
-const join = (over = {}) => ({ email: 'ada@example.ac.uk', public_name: 'Ada L', consent: true, 'cf-turnstile-response': 'ok', ...over });
+const join = (over = {}) => ({ email: 'ada@example.ac.uk', public_name: 'Ada L', consent: true, supervisor: true, 'cf-turnstile-response': 'ok', ...over });
 async function withCode(env, over = {}) {
 	const r = await call(env, server.postAdmin, { action: 'code.create', id: glasgow(env).id, ...over });
 	assert.equal(r.status, 200, JSON.stringify(r.data));
@@ -628,4 +628,38 @@ test('the admin page: its script parses; the class code with its link and QR cod
 	assert.match(html, /1 signed up with it/);
 	assert.match(html, /data-act="application\.reject"[^>]*>Remove</);
 	assert.match(html, /data-act="code\.revoke"/);
+});
+
+test('sharing with the course supervisor: a second box, required or optional per class code; the consent is recorded with its time', async () => {
+	fakeCloudflare();
+	const env = apiEnv();
+	await saveGlasgow(env, { access_app_id: APP });
+	const code = await withCode(env);
+	assert.equal(env.DB.raw.prepare('SELECT require_supervisor FROM remote_class_codes WHERE code = ?').get(code).require_supervisor, 1, 'required unless the organiser says otherwise');
+	let r = await callFrom(env, server.postJoin, join({ code, supervisor: false }));
+	assert.deepEqual([r.status, r.data.field], [400, 'supervisor']);
+	assert.match(r.data.error, /second box/);
+	assert.doesNotMatch(r.data.error, /Jed|Martin/, 'nobody is named');
+	assert.equal(row(env, 'ada@example.ac.uk'), undefined);
+	assert.equal(env.DB.raw.prepare('SELECT COUNT(*) AS n FROM remote_join_attempts').get().n, 0, 'not counted as a wrong code');
+	r = await callFrom(env, server.postJoin, join({ code }));
+	assert.equal(r.status, 200);
+	assert.match(row(env, 'ada@example.ac.uk').supervisor_consent_at, /^20\d\d-/);
+	// Optional: by the organiser's switch on the live code, or when the code is made.
+	assert.equal((await call(env, server.postAdmin, { action: 'code.supervisor', code, required: false })).status, 200);
+	r = await callFrom(env, server.postJoin, join({ code, email: 'bo@example.org', public_name: 'Bo', supervisor: false }));
+	assert.equal(r.status, 200);
+	assert.equal(row(env, 'bo@example.org').supervisor_consent_at, null);
+	const optional = await withCode(env, { require_supervisor: false });
+	assert.equal(env.DB.raw.prepare('SELECT require_supervisor FROM remote_class_codes WHERE code = ?').get(optional).require_supervisor, 0);
+	// Without a code it is always optional, and recorded when given.
+	await callFrom(env, server.postApply, join({ email: 'cy@example.org', public_name: 'Cy', supervisor: false }));
+	await callFrom(env, server.postApply, join({ email: 'di@example.org', public_name: 'Di' }));
+	assert.equal(row(env, 'cy@example.org').supervisor_consent_at, null);
+	assert.ok(row(env, 'di@example.org').supervisor_consent_at);
+	const adminPage = await import('../functions/admin/remote/index.ts');
+	const html = await (await adminPage.onRequestGet({ env, request: new Request('https://amybo.org/admin/remote/'), data: {} })).text();
+	assert.match(html, /the box is <b>optional<\/b>/);
+	assert.match(html, /csv=supervisor&amp;experiment=1" download>Export for the supervisor \(CSV\)<\/a>: only the 1 who agreed/);
+	assert.doesNotThrow(() => new Function(/<script>([\s\S]*)<\/script>/.exec(html)[1]));
 });

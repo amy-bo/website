@@ -118,10 +118,11 @@ async function run() {
 		};
 		// The cookie's path is /remote, so it is asked for by that address.
 		const cookie = async (ctx) => (await ctx.cookies(`${BASE}/remote/`)).find((c) => c.name === 'amybo_remote');
-		const fill = async (page, email, publicName, { consent = true, remember = false } = {}) => {
+		const fill = async (page, email, publicName, { consent = true, remember = false, supervisor = true } = {}) => {
 			await page.fill('#remote-email', email);
 			await page.fill('#remote-name', publicName);
 			if (consent) await page.check('#remote-consent');
+			if (supervisor) await page.check('#remote-supervisor');
 			if (remember) await page.check('#remote-remember');
 			await page.waitForFunction(() => !!document.querySelector('[name="cf-turnstile-response"]')?.value, null, { timeout: 30000 });
 		};
@@ -136,8 +137,15 @@ async function run() {
 			const { ctx, page } = await fresh();
 			await page.goto(`${BASE}/remote?${code}`);
 			check(`${name}: the class link fills in the code`, (await page.inputValue('#remote-code')) === code);
-			const words = (await page.innerText('#remote-notice')).trim().split(/\s+/).length + (await page.innerText('label.choice >> nth=0')).trim().split(/\s+/).length;
-			check(`${name}: the notice and consent line are under 80 words (${words})`, words < 80);
+			const words = (await page.innerText('#remote-notice')).trim().split(/\s+/).length + (await page.innerText('label.choice >> nth=0')).trim().split(/\s+/).length + (await page.innerText('label.choice >> nth=1')).trim().split(/\s+/).length;
+			check(`${name}: the notice and the two consent lines are under 80 words (${words})`, words < 80);
+			check(`${name}: the supervisor box is unticked to start with, and names nobody`, !(await page.isChecked('#remote-supervisor')) && (await page.innerText('label.choice >> nth=1')).trim() === 'Share my email and my sign-in and time record with my course supervisor.');
+			// The course's rule for this code: the supervisor box is needed.
+			await fill(page, `${tag}1@example.org`, `${name} One`, { supervisor: false });
+			await submit(page);
+			await page.waitForSelector('#remote-result.error');
+			check(`${name}: without the supervisor box (required for this code) → told so, not signed up`, /second box ticked/.test(await page.innerText('#remote-result')) && !policyEmails().includes(`${tag}1@example.org`));
+			await shot(page, '0-supervisor-needed');
 			check(`${name}: the notice says how long records are kept, and who sees what`, /kept until the experiment ends, then deleted within 30 days/.test(await page.innerText('#remote-notice')) && /Only the organiser/.test(await page.innerText('#remote-notice')));
 			check(`${name}: the page does not scroll sideways`, await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
 			await fill(page, `${tag}1@example.org`, `${name} One`, { remember: true });
@@ -256,6 +264,34 @@ async function run() {
 			}
 			await ctx.close();
 		}
+	}
+
+	// Time spent: the Pi's minutes, the organiser's table, and the two CSVs.
+	{
+		const sha = (e) => createHash('sha256').update(e).digest('hex');
+		const start = Date.now() - 3 * 3600e3;
+		const mins = (email, from, n, changes = 0) => Array.from({ length: n }, (_, i) => ({ user: sha(email), at: new Date(start + (from + i) * 60000).toISOString(), changes: i === 0 ? changes : 0 }));
+		const sent = await fetch(`${BASE}/api/remote/presence`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${PI_TOKEN}` }, body: JSON.stringify({ hostname: 'remote.amybo.org', beats: [...mins('c1@example.org', 0, 25, 3), ...mins('c1@example.org', 60, 50), ...mins('c2@example.org', 5, 8, 1), ...mins('w1@example.org', 0, 2)] }) });
+		check('time spent: the Pi sends minutes by hashed address', sent.status === 200 && (await sent.json()).stored === 85);
+		check('time spent: refused without the Pi token', (await fetch(`${BASE}/api/remote/presence`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status === 401);
+		// Make the code's supervisor box optional, and sign one person up without it.
+		await admin({ action: 'code.supervisor', code, required: false });
+		const j = await (await fetch(`${BASE}/api/remote/join`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'private@example.org', public_name: 'Keeps Private', code, consent: true, supervisor: false, 'cf-turnstile-response': 'x' }) })).json();
+		check('supervisor box optional (the organiser\'s switch): sign-up works without it', j.ok === true && j.joined === true, JSON.stringify(j));
+		await fetch(`${BASE}/api/remote/presence`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${PI_TOKEN}` }, body: JSON.stringify({ hostname: 'remote.amybo.org', beats: mins('private@example.org', 0, 4) }) });
+		const ctx = await browsers[0].newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true });
+		const page = await ctx.newPage();
+		await page.goto(`${BASE}/admin/remote/activity/`);
+		const text = await page.innerText('body');
+		check('time spent (admin): per public name with email, total and sessions', /Time spent/.test(text) && /chromium One\s+c1@example\.org\s+1 h 15 min\s+2 session\(s\)/.test(text) && /25 min · 3 change\(s\)/.test(text) && /Keeps Private\s+private@example\.org\s+4 min/.test(text), text.slice(text.indexOf('Time spent'), text.indexOf('Time spent') + 600));
+		if (SHOTS) await page.screenshot({ path: `${SHOTS}/admin-activity-time.png`, fullPage: true });
+		const grab = async (kind) => { const [d] = await Promise.all([page.waitForEvent('download'), page.click(`a[href^="?csv=${kind}"]`)]); return { name: d.suggestedFilename(), text: readFileSync(await d.path(), 'utf8') }; };
+		const all = await grab('time');
+		check('time spent: the CSV download has everyone, sessions and totals', /^remote-time-remote\.amybo\.org-.*\.csv$/.test(all.name) && all.text.startsWith('public_name,email,record,start_utc,end_utc,minutes,changes,ip,country,shares_with_supervisor') && /chromium One,c1@example\.org,total,,,75,3,,,yes/.test(all.text) && /Keeps Private,private@example\.org,total,,,4,0,,,no/.test(all.text), all.text.slice(0, 400));
+		const sup = await grab('supervisor');
+		check('export for the supervisor: only the people who agreed, without IP addresses', /^remote-for-supervisor-/.test(sup.name) && /chromium One,c1@example\.org,total,,,75,3,20\d\d-/.test(sup.text) && !/private@example\.org|hello@amybo\.org|,ip,/.test(sup.text), sup.text.slice(0, 400));
+		if (SHOTS) { writeFileSync(`${SHOTS}/time.csv`, all.text); writeFileSync(`${SHOTS}/for-supervisor.csv`, sup.text); }
+		await ctx.close();
 	}
 
 	// What the Pi is given: names by hashed address, with its own token only.

@@ -222,6 +222,7 @@ export const postApply = handle(async ({ env, request }) => {
 			if (existing.resends >= MAX_RESENDS) return { ok: true };
 			await env.DB.prepare(`UPDATE remote_applications SET name = ?, public_name = ?, name_key = ?, institution = ?, wish_experiment_id = ?, wish_text = ?, reason = ?, consent_at = ?, updated_at = ?, resends = resends + 1 WHERE id = ? AND status = 'unconfirmed'`)
 				.bind(input.name, input.name, input.nameKey, input.institution, input.wish_experiment_id, input.wish_text, input.reason, now, now, existing.id).run();
+			await env.DB.prepare('UPDATE remote_applications SET supervisor_consent_at = ? WHERE id = ?').bind(input.supervisor ? now : null, existing.id).run();
 			await sendConfirm(env, { id: existing.id, name: input.name, email: input.email });
 			return { ok: true };
 		}
@@ -239,6 +240,7 @@ export const postApply = handle(async ({ env, request }) => {
 			throw e;
 		}
 		try {
+			await env.DB.prepare('UPDATE remote_applications SET supervisor_consent_at = ? WHERE id = ?').bind(input.supervisor ? now : null, id).run();
 			await sendConfirm(env, { id, name: input.name, email: input.email });
 		} catch (e) {
 			// Nobody can confirm an application whose email never went: don't keep their details.
@@ -323,6 +325,8 @@ export const postJoin = handle(async ({ env, request }) => {
 		await env.DB.prepare('INSERT INTO remote_join_attempts (ip_key, at) VALUES (?, ?)').bind(who, nowIso()).run();
 		throw new RemoteError('That class code is not valid, or has expired. Check the link from your lecturer, or clear the code to apply without one.', 403, 'code');
 	}
+	// The course's rule for this code (set by the organiser): the supervisor-sharing box is needed, or optional.
+	if (live.code.require_supervisor && !input.supervisor) throw new RemoteError('This course needs the second box ticked too: your course supervisor is sent your email and your sign-in and time record.', 400, 'supervisor');
 	const { exp } = live;
 	const now = nowIso();
 	const answer = (ready: boolean) => jsonWithCookie({ ok: true, joined: true, ready, url: `https://${exp.hostname}/`, experiment: exp.id }, body.remember === true ? rememberCookie(env, exp) : null);
@@ -349,6 +353,7 @@ export const postJoin = handle(async ({ env, request }) => {
 		if (/UNIQUE/i.test(String(e))) return answer(true);
 		throw e;
 	}
+	await env.DB.prepare('UPDATE remote_applications SET supervisor_consent_at = ? WHERE id = ?').bind(input.supervisor ? now : null, id).run();
 	const access = await syncSettled(env, exp.id);
 	try {
 		// The link to withdraw, and what is recorded. Signing in does not depend on it.
@@ -540,9 +545,15 @@ export const postAdmin = handle(async ({ env, request }) => {
 			const code = newClassCode();
 			await env.DB.batch([
 				env.DB.prepare('UPDATE remote_class_codes SET revoked_at = ? WHERE experiment_id = ? AND revoked_at IS NULL').bind(now, exp.id),
-				env.DB.prepare('INSERT INTO remote_class_codes (code, experiment_id, expires_on, created_at) VALUES (?,?,?,?)').bind(code, exp.id, expires, now),
+				env.DB.prepare('INSERT INTO remote_class_codes (code, experiment_id, expires_on, created_at, require_supervisor) VALUES (?,?,?,?,?)').bind(code, exp.id, expires, now, b.require_supervisor === false ? 0 : 1),
 			]);
 			return { ok: true, code, expires_on: expires };
+		}
+		case 'code.supervisor': {
+			// Whether signing up with this code needs the supervisor-sharing box ticked. People already signed up are not changed.
+			const r = await env.DB.prepare('UPDATE remote_class_codes SET require_supervisor = ? WHERE code = ? AND revoked_at IS NULL').bind(b.required === false ? 0 : 1, cleanCode(b.code)).run();
+			if (!r.meta.changes) throw new RemoteError('No such live code.', 404);
+			return { ok: true };
 		}
 		case 'code.revoke': {
 			const code = cleanCode(b.code);
@@ -674,6 +685,13 @@ export async function purge(env: Env, now = new Date()) {
 		const c = await env.DB.prepare(`DELETE FROM remote_actions WHERE hostname IN (SELECT lower(hostname) FROM remote_experiments WHERE ends_on IS NOT NULL AND ends_on <= ?)`).bind(keepFrom).run();
 		const o = await env.DB.prepare(`DELETE FROM remote_actions WHERE hostname NOT IN (SELECT lower(hostname) FROM remote_experiments) AND at < ?`).bind(iso(KEEP_WITHOUT_COURSE_DAYS)).run();
 		actions = (c.meta.changes ?? 0) + (o.meta.changes ?? 0);
+	}
+	// Time-spent records: the same rule as the action records.
+	const hasPresence = await env.DB.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'remote_presence'`).first();
+	if (hasPresence) {
+		const keepFrom = new Date(now.getTime() - 30 * 864e5).toISOString().slice(0, 10);
+		await env.DB.prepare(`DELETE FROM remote_presence WHERE hostname IN (SELECT lower(hostname) FROM remote_experiments WHERE ends_on IS NOT NULL AND ends_on <= ?)`).bind(keepFrom).run();
+		await env.DB.prepare(`DELETE FROM remote_presence WHERE hostname NOT IN (SELECT lower(hostname) FROM remote_experiments) AND minute < ?`).bind(iso(KEEP_WITHOUT_COURSE_DAYS)).run();
 	}
 	// Wrong class codes are counted for an hour; nothing about them is kept past a day.
 	const hasAttempts = await env.DB.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'remote_join_attempts'`).first();

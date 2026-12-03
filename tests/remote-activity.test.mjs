@@ -132,3 +132,91 @@ test('the admin activity page shows the public name with the email', async () =>
 	assert.match(html, /<b>Ada L<\/b><\/td><td data-l="Email">sam@example\.ac\.uk/);
 	assert.match(html, /kept until the experiment ends, then deleted within 30 days/);
 });
+
+// ---------- time spent ----------
+
+const sha = (e) => createHash('sha256').update(e).digest('hex');
+async function beat(env, body, token = TOKEN) {
+	const res = await activity.postPresence({ env, request: new Request('https://amybo.org/api/remote/presence', { method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) }), data: {} });
+	return { status: res.status, data: await res.json() };
+}
+const person = (env, id, name, email, consent = null, status = 'approved') => env.DB.raw.prepare(`INSERT INTO remote_applications (id, name, public_name, name_key, email, institution, reason, status, experiment_id, supervisor_consent_at, consent_at, created_at, updated_at) VALUES (?,?,?,?,?,'','',?,1,?,'x','x','x')`).run(id.repeat(22), name, name, name.toLowerCase(), email, status, consent);
+const minutes = (user, from, n, changes = 0) => Array.from({ length: n }, (_, i) => ({ user, at: new Date(Date.parse(from) + i * 60000).toISOString(), changes: i === 0 ? changes : 0 }));
+
+test('sessions: minutes less than 10 minutes apart are one session; its length counts both ends', () => {
+	const rows = [...minutes('u', '2026-12-04T12:00:00Z', 5, 2), { at: '2026-12-04T12:14:00Z', changes: 1 }, { at: '2026-12-04T12:25:00Z', changes: 0 }].map((b) => ({ minute: b.at, changes: b.changes }));
+	const s = activity.sessionsOf(rows);
+	assert.deepEqual(s.map((x) => [x.start.slice(11, 16), x.end.slice(11, 16), x.minutes, x.changes]), [['12:00', '12:15', 15, 3], ['12:25', '12:26', 1, 0]]);
+	assert.deepEqual(activity.sessionsOf([]), []);
+	assert.equal(activity.duration(75), '1 h 15 min');
+	assert.equal(activity.duration(9), '9 min');
+});
+
+test('the Pi sends minutes by hashed address, with its token only; a minute sent again keeps its highest count', async () => {
+	const env = setup();
+	const u = sha('ada@example.ac.uk');
+	const day = new Date().toISOString().slice(0, 10);
+	let r = await beat(env, { hostname: 'remote.amybo.org', beats: minutes(u, `${day}T10:00:00Z`, 3, 1) });
+	assert.deepEqual([r.status, r.data.stored, r.data.ends_on, r.data.keep_days], [200, 3, '2026-12-18', 30]);
+	await beat(env, { hostname: 'remote.amybo.org', beats: [{ user: u, at: `${day}T10:00:40Z`, changes: 4 }, { user: u, at: `${day}T10:01:00Z`, changes: 0 }] });
+	const stored = env.DB.raw.prepare('SELECT * FROM remote_presence ORDER BY minute').all();
+	assert.deepEqual(stored.map((x) => [x.minute.slice(11), x.changes]), [['10:00:00Z', 4], ['10:01:00Z', 0], ['10:02:00Z', 0]]);
+	assert.ok(stored.every((x) => !JSON.stringify(x).includes('@')), 'no address is stored with the minutes');
+	assert.equal((await beat(env, { hostname: 'remote.amybo.org', beats: [] }, '')).status, 401);
+	assert.equal((await beat(env, { hostname: 'other.amybo.org', beats: [] })).status, 400);
+	for (const bad of [{ user: 'ada@example.ac.uk', at: `${day}T10:00:00Z` }, { user: u, at: 'yesterday' }, { user: u, at: `${day}T10:00:00Z`, changes: -1 }]) assert.equal((await beat(env, { hostname: 'remote.amybo.org', beats: [bad] })).status, 400);
+	assert.equal((await beat(env, { hostname: 'remote.amybo.org', beats: minutes(u, `${day}T00:00:00Z`, 501) })).status, 413);
+});
+
+test('time spent on the admin page and in the CSVs: per public name with the email; the supervisor export has only those who agreed, and no IP address', async () => {
+	const env = setup({ CF_ACCESS_API_TOKEN: 'cf-token', CF_ACCOUNT_ID: ACCOUNT });
+	person(env, 'a', 'Ada L', 'ada@example.ac.uk', '2026-12-04T11:55:00.000Z');
+	person(env, 'b', 'Bo', 'bo@example.org');
+	person(env, 'c', '-Cy', 'cy@example.org', '2026-12-04T11:56:00.000Z');
+	env.DB.raw.prepare(`UPDATE remote_experiments SET ends_on = '2099-12-18' WHERE id = 1`).run();
+	const day = new Date().toISOString().slice(0, 10);
+	await beat(env, { hostname: 'remote.amybo.org', beats: [...minutes(sha('ada@example.ac.uk'), `${day}T10:00:00Z`, 20, 2), ...minutes(sha('ada@example.ac.uk'), `${day}T11:00:00Z`, 50), ...minutes(sha('bo@example.org'), `${day}T10:05:00Z`, 7), ...minutes(sha('gone@example.org'), `${day}T09:00:00Z`, 2)] });
+	globalThis.fetch = async (url) => {
+		const u = new URL(String(url));
+		const ok = (result) => new Response(JSON.stringify({ success: true, result }), { headers: { 'content-type': 'application/json' } });
+		if (u.pathname.endsWith('/access/logs/access_requests')) return ok([{ user_email: 'ada@example.ac.uk', created_at: `${day}T09:59:30Z`, ip_address: '198.51.100.7', country: 'gb', allowed: true, app_uid: APP, app_domain: 'remote.amybo.org' }, { user_email: 'bo@example.org', created_at: `${day}T10:04:00Z`, ip_address: '198.51.100.9', country: 'gb', allowed: true, app_uid: APP, app_domain: 'remote.amybo.org' }]);
+		return ok([]);
+	};
+	const html = await (await activity.activityPage(env)).text();
+	assert.match(html, /<h2>Time spent<\/h2>/);
+	assert.match(html, /<b>Ada L<\/b><\/td><td data-l="Email">ada@example\.ac\.uk<\/td><td data-l="Total time"><b>1 h 10 min<\/b><br><small>2 session\(s\)/);
+	assert.match(html, /10:00 to 10:20 UTC · 20 min · 2 change\(s\)/);
+	assert.match(html, /<b>Bo<\/b>[\s\S]{0,200}<b>7 min<\/b>/);
+	assert.match(html, /\(no longer signed up\)/);
+	assert.match(html, /the 2 who agreed to share/);
+
+	const csv = async (kind, experiment = 1) => { const res = await activity.activityCsv(env, kind, experiment); return { status: res.status, type: res.headers.get('content-type'), name: res.headers.get('content-disposition'), text: await res.text() }; };
+	const all = await csv('time');
+	assert.match(all.type, /^text\/csv/);
+	assert.match(all.name, /attachment; filename="remote-time-remote\.amybo\.org-\d{4}-\d\d-\d\d\.csv"/);
+	const lines = all.text.trim().split('\r\n');
+	assert.equal(lines[0], 'public_name,email,record,start_utc,end_utc,minutes,changes,ip,country,shares_with_supervisor');
+	assert.ok(lines.includes('Ada L,ada@example.ac.uk,total,,,70,2,,,yes'));
+	assert.ok(lines.includes(`Ada L,ada@example.ac.uk,session,${day} 10:00,${day} 10:20,20,2,,,yes`));
+	assert.ok(lines.includes(`Ada L,ada@example.ac.uk,sign_in,${day} 09:59,,,,198.51.100.7,GB,yes`));
+	assert.ok(lines.includes('Bo,bo@example.org,total,,,7,0,,,no'));
+	assert.ok(lines.some((l) => l.startsWith("'-Cy,cy@example.org,total")), 'a cell can never start a spreadsheet formula');
+	assert.ok(lines.some((l) => l.startsWith('(no longer signed up),,total,,,2,0')));
+
+	const sup = await csv('supervisor');
+	assert.match(sup.name, /remote-for-supervisor-/);
+	const sl = sup.text.trim().split('\r\n');
+	assert.equal(sl[0], 'public_name,email,record,start_utc,end_utc,minutes,changes,agreed_to_share_utc');
+	assert.ok(sl.includes('Ada L,ada@example.ac.uk,total,,,70,2,2026-12-04 11:55'));
+	assert.ok(sl.includes(`Ada L,ada@example.ac.uk,sign_in,${day} 09:59,,,,2026-12-04 11:55`));
+	assert.doesNotMatch(sup.text, /bo@example\.org|Bo,|198\.51\.100|no longer signed up|hello@amybo\.org/, 'only the people who agreed; no IP addresses');
+	assert.equal((await csv('other')).status, 404);
+	assert.equal((await csv('time', 99)).status, 404);
+
+	// Retention: with the action records, on the 30th day after the last day.
+	env.DB.raw.prepare(`UPDATE remote_experiments SET ends_on = '2026-12-18' WHERE id = 1`).run();
+	await server.purge(env, new Date('2027-01-16T12:00:00Z'));
+	assert.ok(env.DB.raw.prepare('SELECT COUNT(*) AS n FROM remote_presence').get().n > 0);
+	await server.purge(env, new Date('2027-01-17T12:00:00Z'));
+	assert.equal(env.DB.raw.prepare('SELECT COUNT(*) AS n FROM remote_presence').get().n, 0);
+});

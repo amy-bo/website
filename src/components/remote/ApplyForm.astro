@@ -41,10 +41,14 @@ if (!siteKey) throw new Error('Set PUBLIC_TURNSTILE_SITE_KEY for production buil
 			<label for="remote-website">Leave this field empty</label>
 			<input id="remote-website" name="website" type="text" tabindex="-1" autocomplete="off" />
 		</div>
-		<p class="notice" id="remote-notice">Everyone on the experiment sees your <strong>public name</strong>, including in the bioreactor's log. Only the organiser (Martin, AMYBO) sees your <strong>email</strong>, sign-in times, IP address and country. Sign-in records and the log of who changed what are <strong>kept until the experiment ends, then deleted within 30 days</strong>. Questions: <a href="mailto:hello@amybo.org">hello@amybo.org</a>. <a href={privacyHref}>More</a></p>
+		<p class="notice" id="remote-notice">Everyone on the experiment sees your <strong>public name</strong>, including in the bioreactor's log. Only the organiser (Martin, AMYBO) sees your <strong>email</strong>, sign-in times, time spent, IP address and country. These records and the log of who changed what are <strong>kept until the experiment ends, then deleted within 30 days</strong>. Questions: <a href="mailto:hello@amybo.org">hello@amybo.org</a>. <a href={privacyHref}>More</a></p>
 		<label class="choice">
 			<input type="checkbox" name="consent" id="remote-consent" required />
 			<span>I agree to these records being kept.</span>
+		</label>
+		<label class="choice">
+			<input type="checkbox" name="supervisor" id="remote-supervisor" />
+			<span>Share my email and my sign-in and time record with my course supervisor.</span>
 		</label>
 		<label class="choice">
 			<input type="checkbox" name="remember" id="remote-remember" aria-describedby="remote-remember-help" />
@@ -159,6 +163,7 @@ if (!siteKey) throw new Error('Set PUBLIC_TURNSTILE_SITE_KEY for production buil
 		if (!form.reportValidity()) return;
 		const body: Record<string, unknown> = Object.fromEntries(new FormData(form).entries());
 		body.consent = $<HTMLInputElement>('remote-consent').checked;
+		body.supervisor = $<HTMLInputElement>('remote-supervisor').checked;
 		const remember = $<HTMLInputElement>('remote-remember').checked;
 		body.remember = remember;
 		btn.disabled = true;

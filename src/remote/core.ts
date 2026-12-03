@@ -44,6 +44,8 @@ export interface ApplicationRow {
 	name_key: string | null;
 	/** The class code they signed up with, if any. */
 	via_code: string | null;
+	/** When they agreed to their email and sign-in and time record going to their course supervisor (null: they did not). */
+	supervisor_consent_at: string | null;
 }
 
 export interface ClassCodeRow {
@@ -52,6 +54,8 @@ export interface ClassCodeRow {
 	expires_on: string;
 	created_at: string;
 	revoked_at: string | null;
+	/** 1: signing up with this code needs the supervisor-sharing box ticked. */
+	require_supervisor: number;
 }
 
 /** Days an unconfirmed application is kept (its confirm link's lifetime). */
@@ -133,6 +137,8 @@ export function codeIsLive(c: Pick<ClassCodeRow, 'expires_on' | 'revoked_at'>, n
 export interface ApplicationInput {
 	name: string;
 	nameKey: string;
+	/** The optional second box: share my email and my sign-in and time record with my course supervisor. */
+	supervisor: boolean;
 	email: string;
 	institution: string;
 	wish_experiment_id: number | null;
@@ -160,7 +166,7 @@ export function checkApplication(input: Record<string, unknown>, offered: number
 		wish_experiment_id = n;
 	} else if (raw === 'other') wish_experiment_id = null;
 	const wish_text = cleanLine(input.experiment_other, 200);
-	return { name, nameKey, email, institution, wish_experiment_id, wish_text, reason };
+	return { name, nameKey, supervisor: truthy(input.supervisor), email, institution, wish_experiment_id, wish_text, reason };
 }
 
 /** A Pi's public address: a lower-case DNS name with at least three labels (it lives under one of our zones). */
