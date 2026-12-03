@@ -2,6 +2,10 @@
 
 Done work on amybo.org, newest first. Open work is in [TODO.md](TODO.md).
 
+## 2026-12-03
+
+- [x] **amy.bo/preview** — temporary short link (302, case-insensitive) to <https://aep02-training-preview.amybo-4p1.pages.dev/preview/>, the unlisted AEP0.2 training preview for review. The preview lives only on the `aep02-training-preview` branch's Pages alias (noindex, never merged to main) and is not linked from any page, nav or sitemap; repoint or remove the entry in `workers/amy-bo/index.js` after the review. Test in `workers/amy-bo/index.test.mjs`, which also takes PR #2's update of the AEP02buildall test to the 302 already on main (main's unit tests fail without it).
+
 ## 2026-11-29
 
 - [x] **Glasgow lecture: tap questions look on the phone as they do on the lecture screen** — Martin: "Do the boxes round the items make it clearer or less clear. I think less clear … return so they see on their screen what we show here." On `/glasgow` a tap question now shows the picture in the middle with no boxes on it, the lettered buttons down both sides (each on the side of its part, top to bottom), and a line from each button to a dot on the part itself. Portrait and landscape (the buttons widen in landscape). A tap on a button or on the part still answers. Also `public/glasgow/aep02-leads.png` for the electrodes question. Checked at 390×844 and 844×390 with both Ethics tap questions.

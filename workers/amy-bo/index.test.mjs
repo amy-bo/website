@@ -53,10 +53,17 @@ test('amy.bo/remote goes to the application page on the main site', async () => 
 		assert.equal(r.headers.get('location'), `https://amybo.org${p}`);
 	}
 });
-test('amy.bo/AEP02buildall plays the whole AEP0.2 build', async () => {
+test('amy.bo/AEP02buildall goes to the live AEP guide, temporarily, until the build-all page is live', async () => {
 	for (const p of ['/AEP02buildall', '/aep02buildall/']) {
 		const r = await get(p);
-		assert.equal(r.status, 301);
-		assert.equal(r.headers.get('location'), 'https://docs.electropioreactor.org/aep02/build-all/');
+		assert.equal(r.status, 302);
+		assert.equal(r.headers.get('location'), 'https://docs.electropioreactor.org/AEP/');
+	}
+});
+test('amy.bo/preview goes to the AEP0.2 training preview, temporarily', async () => {
+	for (const p of ['/preview', '/Preview/']) {
+		const r = await get(p);
+		assert.equal(r.status, 302);
+		assert.equal(r.headers.get('location'), 'https://aep02-training-preview.amybo-4p1.pages.dev/preview/');
 	}
 });
