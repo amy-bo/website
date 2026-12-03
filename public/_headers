@@ -27,3 +27,26 @@
 /links/edit/*
   Referrer-Policy: no-referrer
   Cache-Control: no-store
+
+# AEP0.2 training preview (branch aep02-training-preview only, never merged): unlisted, may frame its own player.
+# "! X-Frame-Options" detaches the DENY set by /* above; frame-ancestors allows only this origin to frame it.
+/preview/*
+  ! X-Frame-Options
+  Content-Security-Policy: frame-ancestors 'self'
+  X-Robots-Tag: noindex, nofollow
+# Pages, data, scripts and playlists: revalidate every time, so an update shows at once.
+/preview/
+  Cache-Control: no-cache
+/preview/*.html
+  Cache-Control: no-cache
+/preview/*.json
+  Cache-Control: no-cache
+/preview/*.js
+  Cache-Control: no-cache
+/preview/*.css
+  Cache-Control: no-cache
+/preview/*.m3u8
+  Cache-Control: no-cache
+# Video segments: cached for an hour.
+/preview/*.ts
+  Cache-Control: public, max-age=3600
