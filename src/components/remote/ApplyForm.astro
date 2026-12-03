@@ -5,7 +5,8 @@
 // - "Remember this browser" is the person's own choice: one first-party cookie, after which /remote goes straight to
 //   the bioreactor (functions/remote/_middleware.ts). Without it, "I signed up without cookie consent" shows the sign-in step.
 // The wording here is a DRAFT for Martin's approval (3 Dec 2026).
-// Spam protection: a honeypot field and Cloudflare Turnstile (its own action); wrong class codes are rate-limited.
+// Spam protection: a honeypot field; wrong class codes are rate-limited. Cloudflare Turnstile (its own action) is asked
+// for only without a class code: with one, signing up never waits for it (it may be blocked or slow in a lecture room).
 interface Props { contactHref: string; privacyHref?: string }
 const { contactHref, privacyHref = '/privacy/#what-we-record-when-you-use-the-bioreactor' } = Astro.props;
 // As in eventsandeye/astro/RsvpForm.astro: a test build takes Cloudflare's test key, a production build needs the real one.
@@ -58,6 +59,7 @@ if (!siteKey) throw new Error('Set PUBLIC_TURNSTILE_SITE_KEY for production buil
 		<div class="cf-turnstile" data-sitekey={siteKey} data-action="amybo-remote-apply" data-response-field-name="cf-turnstile-response"></div>
 		<button type="submit" class="submit" disabled>Sign up</button>
 		<div id="remote-result" role="status" aria-live="polite" tabindex="-1"></div>
+		<p id="remote-spam-retry" hidden><button type="button" class="plain" id="remote-spam-again">Try the spam check again</button> <span class="help">What you typed is kept.</span></p>
 	</form>
 
 	<p id="remote-returning-row"><button type="button" class="plain" id="remote-returning">I signed up without cookie consent</button></p>
@@ -146,6 +148,23 @@ if (!siteKey) throw new Error('Set PUBLIC_TURNSTILE_SITE_KEY for production buil
 		}
 	});
 
+	// Loads or restarts the spam check without reloading the page, so nothing typed is lost.
+	const spamRetry = $('remote-spam-retry');
+	$('remote-spam-again').addEventListener('click', () => {
+		const t = (window as unknown as { turnstile?: { reset: () => void } }).turnstile;
+		if (t) t.reset();
+		else {
+			const s = document.createElement('script');
+			s.src = `https://challenges.cloudflare.com/turnstile/v0/api.js?retry=${Date.now()}`;
+			s.async = true;
+			s.onerror = () => { result.textContent = 'The spam check still cannot load. Check your connection or content blocker, or use a class link.'; };
+			s.onload = () => { result.textContent = 'The spam check is loading: wait for the tick, then press Sign up.'; result.classList.remove('error'); };
+			document.head.append(s);
+		}
+		result.textContent = 'Trying the spam check again…';
+		result.classList.remove('error');
+	});
+
 	$('remote-forget').addEventListener('click', async () => {
 		await post('/api/remote/remember', { remember: false }).catch(() => {});
 		document.cookie = 'amybo_remote=; Max-Age=0; Path=/remote';
@@ -166,6 +185,18 @@ if (!siteKey) throw new Error('Set PUBLIC_TURNSTILE_SITE_KEY for production buil
 		body.supervisor = $<HTMLInputElement>('remote-supervisor').checked;
 		const remember = $<HTMLInputElement>('remote-remember').checked;
 		body.remember = remember;
+		// Without a class code the spam check must have finished. Say what is wrong instead of sending a request that fails.
+		if (!codeInput.value && !body['cf-turnstile-response']) {
+			const loaded = !!(window as unknown as { turnstile?: unknown }).turnstile;
+			result.textContent = loaded
+				? 'The spam check has not finished yet. Wait for the tick in the box above the button (tick it if it asks), then press Sign up again.'
+				: 'The spam check could not load, so we cannot take an application without a class code. A content blocker or the network may be stopping challenges.cloudflare.com: allow it, then try again. With a class code you do not need it.';
+			result.classList.add('error');
+			spamRetry.hidden = false;
+			result.focus();
+			return;
+		}
+		spamRetry.hidden = true;
 		btn.disabled = true;
 		try {
 			const data = await post(codeInput.value ? '/api/remote/join' : '/api/remote/apply', body);
