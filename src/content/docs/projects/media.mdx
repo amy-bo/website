@@ -1,8 +1,8 @@
 ---
 title: Growth medium
-description: A nutrient medium for hydrogen-oxidising bacteria that also works as an electrolyte, and a trace element solution built to keep for years.
+description: AM003, a nutrient medium for hydrogen-oxidising bacteria that also works as an electrolyte, and a trace element solution built to keep for years.
 source: new
-provenance: Written by Martin Currie with Claude for the 2026 relaunch, from the repository's Media folder.
+provenance: Written by Martin Currie with Claude for the 2026 relaunch, from the repository's Media folder. Updated 4 December 2026 to AM003, with its recipe copied from the repository's Media/README.md (last changed 14 November 2026).
 sidebar:
   order: 4
   label: Growth medium
@@ -12,7 +12,11 @@ import { LinkButton } from '@astrojs/starlight/components';
 
 In an electroPioreactor the growth medium has two jobs. It feeds the bacteria, and it is the electrolyte between the electrodes. Most of the standard HOB media in the literature are fine at the first job and bad at the second: pass a current through them and the chloride becomes chlorine and hypochlorite, which is bleach. So we went looking for a medium designed for in-culture electrolysis.
 
-We read [more than ten papers](https://github.com/amy-bo/electroPioreactor/blob/main/Media/LiteratureMedia.md) on exactly that, and settled on the "optimal medium" of [Sydow et al. (2017)](https://doi.org/10.1002/elsc.201600252) as our base. It is almost chloride-free (only the trace solution's hydrochloric acid), carbon-free, phosphate-buffered at 40 mM and electrochemically stable, and it was optimised for growth rather than for making bioplastic. Our version, which removes that last chloride, is MC02.
+We read [more than ten papers](https://github.com/amy-bo/electroPioreactor/blob/main/Media/LiteratureMedia.md) on exactly that, and settled on the "optimal medium" of [Sydow et al. (2017)](https://doi.org/10.1002/elsc.201600252) as our base. It is almost chloride-free (only its trace solution's hydrochloric acid) and electrochemically stable, and it was optimised for growth rather than for making bioplastic. Ours keeps all of that except the last chloride: both of our trace element bottles are made up in sulphuric acid instead.
+
+**Our current medium is AM003**, Teo Reid's final medium. AMYBO media are numbered AM001, AM002, AM003…: AM001 (formerly MC01) acidified only the iron stock, and its mineral stock precipitated; AM002 (formerly MC02) is the earlier formulation, on Sydow's 40 mM phosphate buffer; AM003 adds a stronger buffer and less iron.
+
+The recipe below is copied from the electroPioreactor repository's [Media/README.md](https://github.com/amy-bo/electroPioreactor/blob/main/Media/README.md), AM003, as of 14 November 2026. That file is the master copy: if the two ever differ, it wins.
 
 <div class="card-actions">
 	<LinkButton href="https://github.com/amy-bo/electroPioreactor/blob/main/Media/README.md" variant="primary" icon="github">The medium, with rationale</LinkButton>
@@ -24,17 +28,70 @@ We read [more than ten papers](https://github.com/amy-bo/electroPioreactor/blob/
 | Tier | What | Where it comes from |
 | --- | --- | --- |
 | Macronutrients | H₂, O₂ and CO₂ | Hydrogen and oxygen from electrolysis of the medium; CO₂ sparged from a SodaStream cylinder |
-| Mesonutrients | Phosphates, sulphates of potassium, calcium and magnesium, and ammonium sulphate | Sydow et al.'s optimal medium, weighed out per litre |
-| Micronutrients | Iron, molybdenum, zinc, manganese, copper, nickel and cobalt | Our two-bottle trace element solution, a few millilitres per litre |
+| Mesonutrients | Phosphates, sulphates of potassium, calcium and magnesium, ammonium sulphate and sodium bicarbonate | Teo Reid's AM003, after Sydow et al., weighed out per litre |
+| Micronutrients | Iron, molybdenum, zinc, manganese, copper, nickel and cobalt | Our two-bottle trace element solution, under a millilitre per litre |
 
 Hydrogen is meant to be the limiting nutrient, so we make as much of it as the electrodes will stand. Oxygen is made faster than the bacteria use it and has to be purged, which is one of the two reasons we sparge CO₂.
 
+## Mesonutrients
+
+Per litre of water, from Table 2 of Teo Reid's MRes thesis (Imperial College London, 2026):
+
+| Component | Formula | Concentration (g/L) | Concentration (mM) |
+|---|---|---|---|
+| Disodium hydrogen phosphate | Na₂HPO₄ | 4.26 | 30 |
+| Sodium dihydrogen phosphate dihydrate | NaH₂PO₄·2H₂O | 4.68 | 30 |
+| Potassium sulfate | K₂SO₄ | 0.170 | 0.98 |
+| Calcium sulfate dihydrate | CaSO₄·2H₂O | 0.097 | 0.56 |
+| Magnesium sulfate heptahydrate | MgSO₄·7H₂O | 0.800 | 3.25 |
+| Ammonium sulfate | (NH₄)₂SO₄ | 0.943 | 7.14 |
+| Sodium bicarbonate | NaHCO₃ | 3.36 | 40 |
+
+### Why it differs from Sydow
+
+Sydow's optimal medium has the same four sulphate salts, no bicarbonate, and less of the two phosphates (Na₂HPO₄ 2.895 g/L; NaH₂PO₄·2H₂O 3.060 g/L), a buffer of 40 mM in all. Sydow notes it is not pH stable, and the CARMA Hub pump priming final report (2026) records it falling to pH 4.84 under sustained electrolysis, with no growth. AM003 therefore has 60 mM of phosphate and 40 mM of bicarbonate, so unlike Sydow's it is not carbon-free. It is, to date, the only medium to have given autotrophic growth on CO₂ in the electroPioreactor (*Xanthobacter*, through a heterotrophic-to-autotrophic transition, with an iridium oxide anode and a steel cathode).
+
+The bicarbonate and the stronger phosphate buffer can leave scale on the electrodes, so watch both of them and track the electrolysis overpotential; a citric acid wash removes the deposit. The [README](https://github.com/amy-bo/electroPioreactor/blob/main/Media/README.md#why-this-differs-from-sydow) has what was found, and where.
+
 ## The two-bottle trace element solution
 
-The one change we made to Sydow's recipe is how the trace elements are stored. A single-bottle stock goes off: the iron oxidises, drops out of solution and takes the other metals with it, within weeks. Splitting the iron into its own bottle in dilute sulphuric acid (rather than the hydrochloric acid in the original; nobody at the Holtmann lab could remember why they hadn't used sulphuric acid in the first place) means we're aiming for more than five years in the fridge for the mineral bottle, and more than three for the iron bottle if you purge its headspace with nitrogen or argon after opening. If the iron does precipitate, you remake one small bottle, not the lot. The [formulation page](https://github.com/amy-bo/electroPioreactor/blob/main/Media/MediaFormulation.md) has the working.
+The other change we made to Sydow's recipe is how the trace elements are stored. A single-bottle stock goes off: the iron oxidises, drops out of solution and takes the other metals with it, within weeks. Splitting the iron into its own bottle, and making both bottles up in dilute sulphuric acid (rather than the hydrochloric acid in the original; nobody at the Holtmann lab could remember why they hadn't used sulphuric acid in the first place), means we're aiming for more than five years in the fridge for the mineral bottle, and more than three for the iron bottle if you purge its headspace with nitrogen or argon after opening. If the iron does precipitate, you remake one small bottle, not the lot. The [formulation page](https://github.com/amy-bo/electroPioreactor/blob/main/Media/MediaFormulation.md) has the working.
+
+### Mineral Solution
+
+| Component | Formula | Concentration (g/L in 0.2 M H₂SO₄) |
+|------------|----------|--------------------------------------|
+| Sodium molybdate dihydrate | Na₂MoO₄·2H₂O | 1.8 |
+| Zinc sulfate heptahydrate | ZnSO₄·7H₂O | 2.4 |
+| Manganese(II) sulfate monohydrate | MnSO₄·H₂O | 2.4 |
+| Copper(II) sulfate pentahydrate | CuSO₄·5H₂O | 0.48 |
+| Nickel(II) sulfate hexahydrate | NiSO₄·6H₂O | 1.5 |
+| Cobalt(II) sulfate heptahydrate | CoSO₄·7H₂O | 0.0402 |
+
+### Iron Solution
+
+| Component | Formula | Concentration (g/L in 0.2 M H₂SO₄) |
+|------------|----------|--------------------------------------|
+| Iron(II) sulfate heptahydrate | FeSO₄·7H₂O | 15.0 |
+
+### Dose
+
+0.050 mL of Mineral Solution and 0.68 mL of Iron Solution are added per 1.000 L of Mesonutrient solution. That much Iron Solution gives 36.7 µM of iron, a fifth of the ~183 µM that 3.40 mL (Sydow's level) gives; we follow Teo's thesis here because it is the formulation that has worked, and the [README](https://github.com/amy-bo/electroPioreactor/blob/main/Media/README.md#iron-dose) explains why the dose is worth revisiting.
+
+## Preparing the medium
+
+1. Make each solution separately and filter-sterilise it; autoclaving was found to change the colour of some of them.
+2. Make the mesonutrient solution up in water, and the Mineral and Iron Solutions in 0.2 M H₂SO₄ (11 mL of concentrated sulphuric acid per litre), which keeps the iron and trace metals in solution.
+3. Combine, adding 0.68 mL of Iron Solution and 0.050 mL of Mineral Solution to 1.000 L of mesonutrient solution.
+
+For growth on a carbon source, add 50 mL of 10% w/v sodium gluconate solution (100 g/L, 0.46 M) per litre of mesonutrient solution, giving 0.5% w/v (23 mM) in the final medium.
+
+Keep the Mineral and Iron Solutions at 4 °C in amber bottles, in the dark.
+
+## Further reading
 
 - [Literature review of media](https://github.com/amy-bo/electroPioreactor/blob/main/Media/LiteratureMedia.md): the papers, what each changed, and why Sydow won.
-- [Formulation](https://github.com/amy-bo/electroPioreactor/blob/main/Media/MediaFormulation.md): the recipe as prepared.
+- [Formulation](https://github.com/amy-bo/electroPioreactor/blob/main/Media/MediaFormulation.md): how the two-bottle trace element solution was derived.
 - Forum threads: [HOB culture medium ingredients](https://forum.amybo.org/t/hob-culture-medium-ingredients/53), where it started in 2023, and the [trace element solution](https://forum.amybo.org/t/trace-element-solution/56).
 
-If you're making it at home, the [Crymlyn Fen protocol](/projects/methods/) explains which ingredients are hard to get in small quantities (the sodium phosphate and the sulphuric acid, mainly), and whether to skip the cobalt.
+If you're making it at home, the [Crymlyn Fen protocol](/projects/methods/) explains which ingredients are hard to get in small quantities (the sodium phosphate and the sulphuric acid, mainly), and whether to skip the cobalt. The Crymlyn and Irvine enrichments used AM002 (MC02), and their pages still describe it.
