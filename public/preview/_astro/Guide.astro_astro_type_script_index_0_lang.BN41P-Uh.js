@@ -1,0 +1,1 @@
+import{i as e,n as t,r as n,t as r}from"./docsi-profile.iuBPq7yJ.js";customElements.get(`docsi-profile`)||customElements.define("docsi-profile",r),customElements.get(`docsi-profile-summary`)||customElements.define("docsi-profile-summary",t),e(),n();
