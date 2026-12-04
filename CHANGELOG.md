@@ -2,6 +2,10 @@
 
 Done work on amybo.org, newest first. Open work is in [TODO.md](TODO.md).
 
+## 2026-12-04
+
+- [x] **Growth medium page now shows AM003** — `/projects/media/` still called MC02, on Sydow et al.'s 40 mM phosphate buffer, "our version". It now names AM003 (Teo Reid's final medium) and its lineage (AM001 = MC01, AM002 = MC02), and carries the mesonutrient, Mineral Solution and Iron Solution tables, the dose and the preparation steps copied from amy-bo/electroPioreactor `Media/README.md` (as of 14 November 2026, named as the master copy), with a short "Why it differs from Sydow" (60 mM phosphate plus 40 mM bicarbonate) and the electrode-scale warning. Corrected: "carbon-free", "phosphate-buffered at 40 mM", "a few millilitres per litre" of trace solution, and the chloride line (both trace bottles are in sulphuric acid). The electroPioreactor page's link text now names AM003.
+
 ## 2026-12-03
 
 - [x] **Remote access: class codes, public user names, one optional cookie** — Martin: two locations only (amy.bo/remote and amybo.org/admin/remote), the minimum to ask for, the quickest way for a class to sign up and for him to approve, a public user name, and a shorter, clearer notice that says records are kept until the experiment is complete.
