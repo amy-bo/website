@@ -209,7 +209,7 @@ export const postApply = handle(async ({ env, request }) => {
 		// Honeypot: people never see the "website" field. Pretend success, in the usual time, so bots learn nothing.
 		if (typeof body.website === 'string' && body.website.trim() !== '') return { ok: true };
 		const human = await verifyTurnstile(env, body['cf-turnstile-response'], request.headers.get('cf-connecting-ip'), new URL(request.url).hostname, TURNSTILE_ACTION);
-		if (!human) throw new RemoteError('The spam check failed. Please reload the page and try again.', 403);
+		if (!human) throw new RemoteError('The spam check did not pass. Wait for the tick in the box above the button, then press Sign up again. If there is no box, a content blocker may be stopping it: allow challenges.cloudflare.com, or ask your lecturer for the class link.', 403, 'cf-turnstile-response');
 		const offered = (await offeredExperiments(env)).map((e) => e.id);
 		const input = checkApplication(body, offered);
 		const now = nowIso();
@@ -304,7 +304,8 @@ const jsonWithCookie = (data: unknown, cookie: string | null) =>
 	new Response(JSON.stringify(data), { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...(cookie ? { 'set-cookie': cookie } : {}) } });
 
 /**
- * POST /api/remote/join: sign up with a class code. A valid code makes it immediate: no approval, no confirmation email;
+ * POST /api/remote/join: sign up with a class code. A valid code makes it immediate: no approval, no confirmation email,
+ * no spam check;
  * the address goes on the experiment's Access policy at once (Cloudflare's emailed one-time code then proves the person
  * owns it). The answer is the same whether or not the address had signed up before, and never changes a name in use.
  * `remember: true` (the person's own choice on the form) also sets the cookie.
@@ -312,8 +313,9 @@ const jsonWithCookie = (data: unknown, cookie: string | null) =>
 export const postJoin = handle(async ({ env, request }) => {
 	const body = await readBody(request);
 	if (typeof body.website === 'string' && body.website.trim() !== '') return { ok: true };
-	const human = await verifyTurnstile(env, body['cf-turnstile-response'], request.headers.get('cf-connecting-ip'), new URL(request.url).hostname, TURNSTILE_ACTION);
-	if (!human) throw new RemoteError('The spam check failed. Please reload the page and try again.', 403);
+	// No Turnstile here: the class code is the gate (wrong ones are counted out below, and sign-ups are capped per hour).
+	// A whole lecture room signs up at once, often from one address and with content blockers: a spam check that does
+	// not load or finish in someone's browser must not keep them out when they hold a valid code (4 Dec: it did).
 	const input = checkApplication(body, []);
 	const hourAgo = new Date(Date.now() - 3600_000).toISOString();
 	const who = await ipKey(env, request);

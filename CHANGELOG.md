@@ -2,6 +2,10 @@
 
 Done work on amybo.org, newest first. Open work is in [TODO.md](TODO.md).
 
+## 2026-12-04
+
+- [x] **Remote access: signing up with a class code no longer depends on the spam check** — on the live site Martin's sign-up with the class link was refused with "The spam check failed": no Turnstile widget appeared in his browser, so the form had no token, and `/api/remote/join` required one. The tests had passed because they ran with Turnstile's always-pass test key and waited for its token. Now the class code is the gate on that route (wrong codes are still counted out; sign-ups capped per hour), so a blocked or slow spam check cannot keep a class out. Without a code the check still applies; if it has not loaded or finished the page says so, keeps what was typed and offers "Try the spam check again", and the server's message says what to do. Tests: a unit test with Turnstile refusing every token, and browser checks with challenges.cloudflare.com blocked.
+
 ## 2026-12-03
 
 - [x] **Remote access: class codes, public user names, one optional cookie** — Martin: two locations only (amy.bo/remote and amybo.org/admin/remote), the minimum to ask for, the quickest way for a class to sign up and for him to approve, a public user name, and a shorter, clearer notice that says records are kept until the experiment is complete.

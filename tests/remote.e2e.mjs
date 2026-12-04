@@ -170,6 +170,33 @@ async function run() {
 			await ctx.close();
 		}
 
+		// 0. The spam check blocked in the browser (a content blocker, a strict network): the class link still signs up;
+		//    without a code the page says why, keeps what was typed, and offers to try again.
+		{
+			const { ctx, page } = await fresh();
+			await ctx.route('https://challenges.cloudflare.com/**', (route) => route.abort());
+			await page.goto(`${BASE}/remote?${code}`);
+			await page.fill('#remote-email', `${tag}9@example.org`);
+			await page.fill('#remote-name', `${name} Blocked`);
+			await page.check('#remote-consent');
+			await page.check('#remote-supervisor');
+			check(`${name}: spam check blocked: no widget, no token`, (await page.locator('[name="cf-turnstile-response"]').count()) === 0);
+			await submit(page);
+			await page.waitForSelector('#remote-login', { state: 'visible' });
+			check(`${name}: spam check blocked + class code → signed up all the same`, (await page.innerText('#remote-login-title')) === 'You are signed up' && policyEmails().includes(`${tag}9@example.org`));
+			await page.goto(`${BASE}/remote/`);
+			await page.fill('#remote-email', `${tag}8@example.org`);
+			await page.fill('#remote-name', `${name} NoCode`);
+			await page.check('#remote-consent');
+			await submit(page);
+			await page.waitForSelector('#remote-result.error');
+			check(`${name}: spam check blocked, no code → told why, with a retry, and what was typed is kept`, /spam check could not load/.test(await page.innerText('#remote-result')) && (await page.isVisible('#remote-spam-again')) && (await page.inputValue('#remote-email')) === `${tag}8@example.org` && (await page.inputValue('#remote-name')) === `${name} NoCode`);
+			await shot(page, '9-spam-check-blocked');
+			await page.click('#remote-spam-again');
+			check(`${name}: the retry keeps the form as it was`, (await page.inputValue('#remote-email')) === `${tag}8@example.org` && page.url() === `${BASE}/remote/`);
+			await ctx.close();
+		}
+
 		// 2. The class link without cookie consent: the sign-in step, no cookie.
 		{
 			const { ctx, page } = await fresh();

@@ -663,3 +663,25 @@ test('sharing with the course supervisor: a second box, required or optional per
 	assert.match(html, /csv=supervisor&amp;experiment=1" download>Export for the supervisor \(CSV\)<\/a>: only the 1 who agreed/);
 	assert.doesNotThrow(() => new Function(/<script>([\s\S]*)<\/script>/.exec(html)[1]));
 });
+
+test('signing up with a class code never depends on the spam check: no token, or a token Turnstile refuses, still signs up; without a code it is still needed', async () => {
+	fakeCloudflare();
+	// The secret that refuses every token stands for a spam check that did not load, finish or pass in the browser.
+	const env = apiEnv({ TURNSTILE_SECRET_KEY: FAIL });
+	await saveGlasgow(env, { access_app_id: APP });
+	const code = await withCode(env);
+	const { 'cf-turnstile-response': _token, ...noToken } = join({ code });
+	let r = await callFrom(env, server.postJoin, noToken);
+	assert.deepEqual([r.status, r.data.joined, r.data.ready], [200, true, true]);
+	r = await callFrom(env, server.postJoin, join({ code, email: 'bo@example.org', public_name: 'Bo' }));
+	assert.equal(r.status, 200, 'a refused token');
+	assert.equal(row(env, 'bo@example.org').status, 'approved');
+	// A wrong code is still refused and counted, with or without a token.
+	assert.equal((await callFrom(env, server.postJoin, { ...noToken, code: 'WRONG123', email: 'x@example.org', public_name: 'Xx' })).status, 403);
+	assert.equal(env.DB.raw.prepare('SELECT COUNT(*) AS n FROM remote_join_attempts').get().n, 1);
+	// Without a code (an application for approval by hand) the spam check still applies, and the message says what to do.
+	r = await callFrom(env, server.postApply, join({ email: 'cy@example.org', public_name: 'Cy' }));
+	assert.equal(r.status, 403);
+	assert.match(r.data.error, /Wait for the tick/);
+	assert.equal(row(env, 'cy@example.org'), undefined);
+});
