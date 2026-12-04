@@ -28,6 +28,9 @@ const TEMPORARY = {
 	'/event': 'https://amybo.org/events/2026-11-13-london/',
 	// AEP0.2 build videos (QR in the training): the build guide for now; repoint to the video playlist once it is up.
 	'/aep02buildall': 'https://docs.electropioreactor.org/AEP/',
+	// AEP0.2 training preview, unlisted, for review: the branch alias of aep02-training-preview (never merged).
+	// Repoint or remove after the review.
+	'/preview': 'https://aep02-training-preview.amybo-4p1.pages.dev/preview/',
 };
 
 /** Paths served from the Pages project, keeping the amy.bo address. */
