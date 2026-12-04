@@ -69,11 +69,12 @@ export const MAX_RESENDS = 3;
 export const MAX_NEW_PER_HOUR = 60;
 
 /** Wrong class codes one address may send in an hour before it is refused. A lecture room shares one address, so only
- * wrong codes count, never successful sign-ups. */
-export const MAX_BAD_CODES_PER_IP = 10;
+ * wrong codes count, never successful sign-ups. Raised from 10 to 100 for the 4 Dec 2026 class (about 20 students on one
+ * campus address); to go back, set 10 here (TODO.md). */
+export const MAX_BAD_CODES_PER_IP = 100;
 /** Wrong class codes from everyone together in an hour before all sign-ups by code pause. At this rate, guessing one
  * 8-character code (36^8, about 2.8 × 10^12) would take millions of years. */
-export const MAX_BAD_CODES_PER_HOUR = 200;
+export const MAX_BAD_CODES_PER_HOUR = 500; // was 200 before 4 Dec 2026: kept above the per-address limit
 /** Sign-ups by class code accepted per hour: more than any class, few enough to stop a flood. */
 export const MAX_JOINS_PER_HOUR = 300;
 /** Days the "this browser has signed up" cookie lasts at most (it also ends the day after the experiment's last day). */

@@ -64,10 +64,16 @@ if (!siteKey) throw new Error('Set PUBLIC_TURNSTILE_SITE_KEY for production buil
 
 	<p id="remote-returning-row"><button type="button" class="plain" id="remote-returning">I signed up without cookie consent</button></p>
 
+	<div class="panel" id="remote-wait" hidden tabindex="-1" role="status" aria-live="polite">
+		<p><strong>Getting your access ready…</strong></p>
+		<p>Cloudflare needs a few seconds to add you to the bioreactor's sign-in list. <span id="remote-wait-left"></span></p>
+	</div>
+
 	<div class="panel" id="remote-login" hidden tabindex="-1">
 		<p><strong id="remote-login-title">Sign in to the bioreactor</strong></p>
 		<p id="remote-login-note">Enter the email you signed up with. Cloudflare emails you a 6-digit code each time.</p>
 		<p class="row"><a class="submit" id="remote-open" href="/remote/">Sign in to the bioreactor</a></p>
+		<p class="help" id="remote-resend">No code within a minute? Press <strong>Send login code</strong> again.</p>
 		<div id="remote-cookie-offer">
 			<p class="row"><button type="button" class="plain" id="remote-consent-cookie">Consent to cookies to bypass future logins</button></p>
 			<p class="help">One cookie on this browser remembers that you have signed up, so amy.bo/remote skips this page. Not on a shared device. Cloudflare's own sign-in cookie is strictly necessary and separate.</p>
@@ -94,6 +100,27 @@ if (!siteKey) throw new Error('Set PUBLIC_TURNSTILE_SITE_KEY for production buil
 	for (const [k, v] of params) if (!code && v === '' && k !== 'form' && /^[A-Za-z0-9]{6,16}$/.test(k)) code = k;
 	codeInput.value = code.toUpperCase();
 	btn.disabled = false;
+
+	// After a sign-up, Cloudflare takes a little while to apply the new sign-in list. A code asked for before that is
+	// silently not sent (4 Dec: the first test address got none), so hold people here first. Tests may shorten it.
+	const WAIT_MS = Number((window as unknown as { AMYBO_REMOTE_WAIT_MS?: number }).AMYBO_REMOTE_WAIT_MS ?? 20000);
+	async function waitForAccess() {
+		form.hidden = true;
+		$('remote-returning-row').hidden = true;
+		const box = $('remote-wait');
+		const left = $('remote-wait-left');
+		box.hidden = false;
+		box.focus();
+		const end = Date.now() + WAIT_MS;
+		for (;;) {
+			const ms = end - Date.now();
+			if (ms <= 0) break;
+			const s = Math.ceil(ms / 1000);
+			left.textContent = `About ${s} second${s === 1 ? '' : 's'}.`;
+			await new Promise((r) => setTimeout(r, Math.min(1000, ms)));
+		}
+		box.hidden = true;
+	}
 
 	const post = async (path: string, body: unknown) => {
 		const res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -203,6 +230,7 @@ if (!siteKey) throw new Error('Set PUBLIC_TURNSTILE_SITE_KEY for production buil
 			if (data.joined && data.url) {
 				setOpen(data.url);
 				experiment = data.experiment;
+				await waitForAccess();
 				// With the cookie: straight to the bioreactor's sign-in. Without: the sign-in step, which offers it once more.
 				if (remember && data.ready) { location.assign(data.url); return; }
 				showLogin('You are signed up', data.ready
