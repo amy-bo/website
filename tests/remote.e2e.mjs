@@ -113,6 +113,8 @@ async function run() {
 			const ctx = await browser.newContext(device);
 			// The bioreactor's own address is never opened: a stub stands in for Cloudflare's sign-in page.
 			await ctx.route('https://remote.amybo.org/**', (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<title>stub</title><h1>Bioreactor sign-in (stub)</h1>' }));
+			// The wait for Cloudflare to apply a new sign-in list (20 s on the site) is shortened here.
+			await ctx.addInitScript(() => { window.AMYBO_REMOTE_WAIT_MS = 2500; });
 			const page = await ctx.newPage();
 			return { ctx, page };
 		};
@@ -150,7 +152,11 @@ async function run() {
 			check(`${name}: the page does not scroll sideways`, await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
 			await fill(page, `${tag}1@example.org`, `${name} One`, { remember: true });
 			await shot(page, '1-code-link-filled');
-			await Promise.all([page.waitForURL(REACTOR), submit(page)]);
+			await submit(page);
+			await page.waitForSelector('#remote-wait', { state: 'visible' });
+			check(`${name}: after signing up, "Getting your access ready…" holds them here first`, /Getting your access ready/.test(await page.innerText('#remote-wait')) && page.url().startsWith(BASE) && (await page.isHidden('#remote-form')));
+			await shot(page, '1b-getting-access-ready');
+			await page.waitForURL(REACTOR, { timeout: 15000 });
 			check(`${name}: code link with cookie consent → the bioreactor's sign-in`, page.url() === REACTOR);
 			const c = await cookie(ctx);
 			check(`${name}: one first-party cookie, holding only the experiment's number`, c?.value === '1' && c.path === '/remote' && c.sameSite === 'Lax' && (await ctx.cookies(`${BASE}/remote/`)).filter((x) => !x.name.startsWith('cf')).length === 1, JSON.stringify(await ctx.cookies()));
@@ -206,6 +212,8 @@ async function run() {
 			await page.waitForSelector('#remote-login', { state: 'visible' });
 			check(`${name}: code link without consent → "You are signed up" and the sign-in button`, (await page.innerText('#remote-login-title')) === 'You are signed up' && (await page.getAttribute('#remote-open', 'href')) === REACTOR);
 			check(`${name}: … with [Consent to cookies to bypass future logins]`, await page.isVisible('#remote-consent-cookie'));
+			check(`${name}: … after the wait, which is over`, await page.isHidden('#remote-wait'));
+			check(`${name}: … and "No code within a minute? Press Send login code again."`, (await page.innerText('#remote-resend')).trim() === 'No code within a minute? Press Send login code again.');
 			check(`${name}: … and no cookie of ours`, !(await cookie(ctx)));
 			await shot(page, '2-signed-up-no-cookie');
 			await Promise.all([page.waitForURL(REACTOR), page.click('#remote-open')]);
@@ -335,11 +343,11 @@ async function run() {
 	check('Cloudflare API: every call carried the bearer token; only the app, the policy and sign-outs were touched', cf.badAuth === 0 && cf.calls.every((c) => /^(GET \/access\/apps\/[0-9a-f-]+|GET \/access\/policies\/pol-1|PUT \/access\/policies\/pol-1|POST \/access\/organizations\/revoke_user|GET \/access\/users|GET \/access\/logs\/access_requests)$/.test(c)), [...new Set(cf.calls)].join(', '));
 	check('Cloudflare API: the policy is sent back whole, with only its email rules replaced', !!last && last.name === 'AMYBO remote' && last.decision === 'allow' && last.session_duration === '24h' && last.id === undefined && last.include.every((r) => Object.keys(r).join() === 'email'), JSON.stringify(last).slice(0, 300));
 
-	// 7. The rate limit, last: ten wrong codes from one address, then even the right code is refused there.
+	// 7. The rate limit, last: 100 wrong codes from one address (MAX_BAD_CODES_PER_IP), then even the right code is refused there.
 	{
 		const body = (c, i) => JSON.stringify({ email: `x${i}@example.org`, public_name: `Guess ${i}`, code: c, consent: true, 'cf-turnstile-response': 'x' });
 		const statuses = [];
-		for (let i = 0; i < 12; i++) statuses.push((await fetch(`${BASE}/api/remote/join`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body(`GUESS${String(i).padStart(3, '0')}`, i) })).status);
+		for (let i = 0; i < 102; i++) statuses.push((await fetch(`${BASE}/api/remote/join`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body(`GUESS${String(i).padStart(3, '0')}`, i) })).status);
 		check('rate limit: wrong codes are refused, then counted out', statuses.slice(0, 5).every((s) => s === 403) && statuses.at(-1) === 429, statuses.join());
 		const ctx = await browsers[1].newContext(pw.devices['iPhone 13']);
 		const page = await ctx.newPage();
