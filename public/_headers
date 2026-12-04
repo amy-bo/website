@@ -29,10 +29,10 @@
   Cache-Control: no-store
 
 # AEP0.2 training preview (branch aep02-training-preview only, never merged): unlisted, may frame its own player.
-# "! X-Frame-Options" detaches the DENY set by /* above; frame-ancestors allows only this origin to frame it.
+# "! X-Frame-Options" detaches the DENY set by /* above; frame-ancestors allows this origin and a deck on the viewer's own machine (loopback) to frame it.
 /preview/*
   ! X-Frame-Options
-  Content-Security-Policy: frame-ancestors 'self'
+  Content-Security-Policy: frame-ancestors 'self' http://127.0.0.1:* http://localhost:*
   X-Robots-Tag: noindex, nofollow
 # Pages, data, scripts and playlists: revalidate every time, so an update shows at once.
 /preview/
