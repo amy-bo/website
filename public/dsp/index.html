@@ -1,0 +1,890 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AMYBO DSP: MN01 experiments</title>
+<meta name="robots" content="noindex">
+<meta name="claude:search" content="An interactive data page for a bioreactor's experiments: optical density at three angles, growth rate and temperature over time, with electrolysis and gas sparge periods marked. Readers pick an experiment, compare several on one time axis, filter the readings, switch event lines and coloured background periods on and off, zoom into a single gap between electrolysis pulses, save named views with shareable links, play stories made of views with a paragraph each, write dated notes, and read a write-up built from the data. It works like a shared lab notebook beside a chart recorder.">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.min.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600&display=swap">
+<style>
+/*
+VOICE: a lab notebook for working scientists; calm, exact, no decoration.
+IDEA: a chart recorder strip with a margin of handwritten notes beside it.
+PICTURE: the OD trace itself, large, with electrolysis and sparge marked on the paper.
+COLOUR and TYPE: white paper, ink #10131a, prussian for controls, carmine for notes; Literata throughout.
+LAYOUT: title and key figures, one control row, the charts, the notes margin at right (below on narrow screens), the log last.
+*/
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0f1217);--paper:light-dark(#f6f7f9,#161a21);--ink:light-dark(#10131a,#e9ecf1);--ink2:light-dark(#555c68,#a3abb8);
+--rule:light-dark(#dfe3e8,#2a303a);--pru:light-dark(#0b4f8a,#6fa8dc);--car:light-dark(#c1121f,#ff6b6b);
+--s45:light-dark(#257de0,#338ced);--s90:light-dark(#f47230,#e76624);--s135:light-dark(#00b894,#00a888);
+--sgr:light-dark(#008a17,#0aac23);--stemp:light-dark(#6a4ce2,#9887ef);
+--k1:light-dark(#257de0,#338ced);--k2:light-dark(#f47230,#e76624);--k3:light-dark(#00b894,#00a888);--k4:light-dark(#f2a600,#d28e05);
+--k5:light-dark(#ee7fac,#e24d8b);--k6:light-dark(#008a17,#0aac23);--k7:light-dark(#6a4ce2,#9887ef);--k8:light-dark(#ec4647,#eb6263);
+--elec:light-dark(rgba(106,76,226,.10),rgba(152,135,239,.16));--elecs:light-dark(#6a4ce2,#9887ef);--spg:light-dark(rgba(16,19,26,.13),rgba(233,236,241,.16))}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Literata,Georgia,serif;overflow-x:clip}
+h1{font-size:clamp(30px,4vw,44px);line-height:1.05;font-weight:600;margin:0 0 6px;text-wrap:balance}
+h2{font-size:20px;line-height:1.2;font-weight:600;margin:0 0 10px}
+.band{padding:clamp(20px,3vw,40px) max(4vw,16px)}
+.top{border-bottom:1px solid var(--rule)}
+.sub{color:var(--ink2);max-width:70ch;margin:0}
+.kf{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:18px;max-width:1240px}
+.kf div{background:var(--paper);padding:10px 14px;border-radius:6px}
+.kf b{display:block;font-size:26px;line-height:1.15;font-variant-numeric:tabular-nums;white-space:nowrap}
+.kf span{font-size:13px;color:var(--ink2)}
+.bar{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;padding:12px max(4vw,16px);background:var(--paper);border-bottom:1px solid var(--rule);font-size:14px}
+.bar fieldset{border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.bar legend{float:left;margin-right:4px;color:var(--ink2);font-size:13px;padding:0}
+.tg{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 10px;border:1px solid var(--rule);border-radius:18px;background:var(--bg);cursor:pointer;user-select:none;white-space:nowrap}
+.tg input{margin:0;width:16px;height:16px;accent-color:var(--pru)}
+.sw{width:12px;height:12px;border-radius:2px;display:inline-block}
+button,.btn{font:inherit;font-size:14px;min-height:36px;padding:0 12px;border-radius:6px;border:1px solid var(--pru);background:var(--bg);color:var(--pru);cursor:pointer}
+button.pri{background:var(--pru);color:var(--bg)}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,.tg:focus-within{outline:2px solid var(--pru);outline-offset:2px}
+input[type=number]{width:5.2em;font:inherit;font-size:16px;padding:4px 6px;border:1px solid var(--rule);border-radius:5px;background:var(--bg);color:var(--ink)}
+.bar select{width:auto}
+input[type=text],textarea,select{font:inherit;font-size:16px;padding:6px 8px;border:1px solid var(--rule);border-radius:5px;background:var(--bg);color:var(--ink);width:100%}
+textarea{min-height:90px;resize:vertical}
+.main{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:28px;padding:18px max(4vw,16px) 8px;max-width:1700px}
+@media(max-width:1100px){.main{grid-template-columns:minmax(0,1fr)}}
+.chead{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 14px;align-items:baseline;margin:6px 0 2px}
+.chead h2{margin:0;font-size:17px}
+.chead small{color:var(--ink2);font-size:13px}
+.plot{width:100%}
+.u-legend{font-size:13px;font-family:Literata,Georgia,serif;text-align:left}
+.u-legend .u-marker{border-radius:2px}
+.u-select{background:rgba(11,79,138,.12)}
+.key{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:var(--ink2);margin:4px 0 10px}
+.key i{display:inline-block;width:14px;height:10px;margin-right:5px;vertical-align:-1px;border-radius:2px}
+.status{font-size:14px;color:var(--ink2);margin:6px 0}
+.side h2{display:flex;justify-content:space-between;align-items:baseline}
+.side section{border-top:2px solid var(--ink);padding-top:10px;margin-bottom:26px}
+.list{list-style:none;margin:0;padding:0}
+.list li{border-bottom:1px solid var(--rule);padding:10px 0}
+.meta{font-size:13px;color:var(--ink2)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:6px}
+.note .num{display:inline-flex;justify-content:center;align-items:center;min-width:22px;height:22px;border-radius:11px;background:var(--car);color:var(--bg);font-size:12px;margin-right:6px}
+.note p{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.cur{background:var(--paper);border-radius:6px;padding:8px 10px;font-size:14px;margin-bottom:10px}
+.warn{color:var(--car)}
+.radio{display:flex;flex-direction:column;gap:4px;font-size:14px;margin:8px 0}
+.radio label{display:flex;gap:6px;align-items:center;min-height:30px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:600;color:var(--ink2);font-size:13px}
+td.t{white-space:nowrap;font-variant-numeric:tabular-nums}
+td.m{overflow-wrap:anywhere}
+.scroll{overflow-x:auto}
+.foot{color:var(--ink2);font-size:13px;border-top:1px solid var(--rule)}
+.foot a{color:var(--pru)}
+#prog{height:4px;background:var(--pru);width:0;transition:width .2s}
+@media(prefers-reduced-motion:reduce){#prog{transition:none}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--ink2)}.stack td:empty{display:none}.kf b{font-size:21px}}
+[hidden]{display:none!important}
+.exps{border-top:1px solid var(--rule)}
+.bar a{color:var(--pru)}
+.exps .sw{vertical-align:0}
+tr.cur-row td{background:var(--paper)}
+.wu{border-top:2px solid var(--ink);max-width:1240px}
+.wu h3{font-size:18px;margin:22px 0 6px}
+.wu p,.wu li{max-width:80ch}
+.wu ul{padding-left:20px;margin:6px 0}.wu li{margin:3px 0;overflow-wrap:anywhere}
+.wut td{white-space:nowrap}.wut td:nth-child(4){white-space:normal}
+
+:root{--ev1:light-dark(#c1121f,#ff6b6b);--ev2:light-dark(#d97a00,#f2a600);--ev3:light-dark(#0b4f8a,#6fa8dc);--ev4:light-dark(#6b7280,#9aa3b2);--ev5:light-dark(#008a17,#0aac23);--ev6:light-dark(#9aa3b2,#5a6270)}
+.ln{display:inline-block;width:0;height:15px;border-left:2px solid var(--ev6);vertical-align:-2px}
+.ln.critical{border-left:3px solid var(--ev1)}.ln.fault{border-left:3px dashed var(--ev2)}.ln.lab{border-left:2px dotted var(--ev3)}.ln.presence{border-left:2px solid var(--ev4)}.ln.job{border-left:2px dashed var(--ev5)}.ln.system{border-left:2px dotted var(--ev6)}
+.lb{font-size:13px;margin:4px 0 6px;display:flex;flex-direction:column;gap:4px}
+.lbrow{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.lbh{color:var(--ink2);width:3.4em}
+.lbrow>span:last-child{display:flex;flex-wrap:wrap;gap:6px}
+.chip{min-height:32px;padding:0 9px;font-size:13px;border-radius:16px}
+.chip input[type=color]{width:22px;height:22px;padding:0;border:1px solid var(--rule);border-radius:4px;background:none;cursor:pointer}
+.angnote{font-size:14px;margin:8px 0 0;max-width:80ch;border-left:3px solid var(--ev2);padding-left:10px}
+.lg{font-size:11px;color:var(--ink2);font-weight:400}
+.evinfo{font-size:13px;color:var(--ink);min-height:2.6em;margin:2px 0 8px;background:var(--paper);border-radius:6px;padding:6px 10px}
+.evinfo:empty::before{content:"Point at a line on the chart to read what happened.";color:var(--ink2)}
+details#more{flex-basis:100%}
+details#more summary{cursor:pointer;color:var(--pru);min-height:32px;display:flex;align-items:center}
+.morein{display:flex;flex-wrap:wrap;gap:8px 18px;padding:6px 0 4px}
+.badge{font-size:11px;border:1px solid var(--pru);color:var(--pru);border-radius:9px;padding:0 6px;vertical-align:1px}
+.badge.draft{border-color:var(--ev2);color:var(--ev2)}
+.story{background:var(--paper);border-radius:8px;padding:12px 14px;margin-bottom:12px}
+.story h3{font-size:17px;margin:4px 0 6px}
+.story p{margin:6px 0;max-width:70ch}
+.simg{display:block;margin:8px 0;color:var(--pru);font-size:14px}
+.simg img{width:100%;height:auto;border-radius:6px;border:1px solid var(--rule);display:block;margin-bottom:4px}
+.snav button{min-width:6em}
+.esteps{padding-left:22px}.esteps li{margin:10px 0}.esteps textarea{margin-top:6px;min-height:80px}
+.ed input[type=text]{margin:4px 0}
+h3.wh{font-size:14px;font-weight:600;margin:12px 0 0}
+#winbar{margin:4px 0 6px}
+@media(max-width:1100px){.side{display:flex;flex-direction:column}#storysec{order:-1}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+<body>
+<div id="prog"></div>
+<header class="band top">
+<h1 id="title">MN01 experiments</h1>
+<p class="sub"><span id="blurb"></span> <span id="pulled">Loading data…</span></p>
+<p class="angnote" id="angnote" hidden></p>
+<div class="kf" id="kf"></div>
+</header>
+
+<form class="bar" id="bar" onsubmit="return false">
+<fieldset><legend>Experiment</legend>
+<select id="expsel" aria-label="Experiment"></select>
+<a href="#allexp" class="meta" id="alllink">All experiments</a>
+</fieldset>
+<fieldset><legend>Chart</legend>
+<select id="cmode" aria-label="Chart type"><option value="time">Over time</option><option value="win">One OFF window</option></select>
+</fieldset>
+<fieldset id="frange"><legend>Range</legend>
+<button type="button" data-r="all">All</button><button type="button" data-r="24">24 h</button><button type="button" data-r="6">6 h</button><button type="button" data-r="1">1 h</button>
+<label>from <input type="number" id="x0" step="0.1"></label><label>to <input type="number" id="x1" step="0.1"> h</label>
+</fieldset>
+<fieldset id="fcmp"><legend>Compare</legend>
+<label class="tg"><input type="checkbox" id="cmpon">On one axis</label>
+<select id="cmpm" aria-label="Series to compare"><option value="45">OD 45°</option><option value="90">OD 90°</option><option value="135">OD 135°</option><option value="gr">Growth rate</option><option value="temp">Temperature</option></select>
+</fieldset>
+<details id="more"><summary>Filters and display</summary>
+<div class="morein">
+<fieldset id="fch"><legend>OD</legend>
+<label class="tg"><input type="checkbox" id="c45" checked><span class="sw" style="background:var(--s45)"></span>45°</label>
+<label class="tg"><input type="checkbox" id="c90" checked><span class="sw" style="background:var(--s90)"></span>90°</label>
+<label class="tg"><input type="checkbox" id="c135" checked><span class="sw" style="background:var(--s135)"></span>135°</label>
+</fieldset>
+<fieldset id="fpan"><legend>Charts</legend>
+<label class="tg"><input type="checkbox" id="pgr" checked>Growth rate</label>
+<label class="tg"><input type="checkbox" id="ptemp" checked>Temperature</label>
+</fieldset>
+<fieldset><legend>Filters</legend>
+<label class="tg"><input type="checkbox" id="fset">Settled only, from <input type="number" id="fsets" min="0" max="600" step="5" value="60"> s after OFF</label>
+<label class="tg"><input type="checkbox" id="fspg">Hide sparge, plus <input type="number" id="fspgm" min="0" max="60" step="1" value="0"> min</label>
+<label class="tg"><input type="checkbox" id="fcyc">One value per OFF window: percentile <input type="number" id="fcycp" min="0" max="100" step="5" value="20"></label>
+<label class="tg"><input type="checkbox" id="fraw" checked>Readings under it</label>
+</fieldset>
+<fieldset><legend>Scales</legend>
+<select id="ymode" aria-label="OD scale"><option value="raw">OD as read</option><option value="pct">OD as % of start of range</option></select>
+<select id="xmode" aria-label="Time axis"><option value="h">Hours since time zero</option><option value="utc">UTC clock</option></select>
+</fieldset>
+</div>
+</details>
+</form>
+
+<div class="main">
+<div>
+<p class="status" id="status">Loading data…</p>
+<div class="chead"><h2 id="odh">Optical density</h2><small id="hint">Drag across a chart to zoom, double-click to show all.</small></div>
+<div id="winbar" class="row" hidden><button type="button" id="wprev">Previous window</button><button type="button" id="wnext">Next window</button><span class="meta" id="wlabel"></span></div>
+<div id="lb" class="lb">
+<div class="lbrow"><span class="lbh">Lines</span><span id="lines"></span></div>
+<div class="lbrow"><span class="lbh">Bands</span><span id="bands"></span></div>
+</div>
+<div class="plot" id="pod"></div>
+<p class="evinfo" id="evinfo" aria-live="polite"></p>
+<div id="wgr"><div class="chead"><h2>Growth rate (per hour, Pioreactor's estimate)</h2></div><div class="plot" id="pgrw"></div></div>
+<div id="wtemp"><div class="chead"><h2>Temperature (°C, 30 s means)</h2></div><div class="plot" id="ptempw"></div></div>
+<div class="row"><button type="button" id="copycsv">Copy the shown data as CSV</button><span class="meta" id="csvmsg"></span></div>
+</div>
+
+<aside class="side">
+<section id="storysec">
+<h2>Stories</h2>
+<div id="player" hidden></div>
+<div id="editor" hidden></div>
+<ul class="list" id="slist"></ul>
+<div class="row"><button type="button" id="snew">New story</button></div>
+</section>
+<section>
+<h2>Views</h2>
+<div class="cur" id="curview">Unsaved view.</div>
+<div class="row"><input type="text" id="vname" maxlength="80" placeholder="Name this view" aria-label="View name"><button type="button" class="pri" id="vsave">Save view</button><button type="button" id="vupdate" hidden>Update this view</button></div>
+<p class="meta" id="dbmsg">Connecting to saved views, stories and notes…</p>
+<ul class="list" id="vlist"></ul>
+</section>
+<section>
+<h2>Notes</h2>
+<label for="ntext" class="meta">Add a note to <span id="nexp">this experiment</span></label>
+<textarea id="ntext" maxlength="4000" placeholder="What happened here, and why it matters"></textarea>
+<div class="radio" id="nattach">
+<label><input type="radio" name="att" value="view" id="attview" disabled> To the open saved view</label>
+<label><input type="radio" name="att" value="range" checked> To the time range shown (<span id="attrange"></span>)</label>
+<label><input type="radio" name="att" value="none"> To the whole experiment</label>
+</div>
+<div class="row"><button type="button" class="pri" id="nadd">Add note</button><span class="meta" id="nmsg"></span></div>
+<ul class="list" id="nlist"></ul>
+</section>
+</aside>
+</div>
+
+<section class="band decide" id="decide" hidden aria-labelledby="dech"></section>
+
+<section class="band">
+<h2>Experiment log</h2>
+<div class="row" style="margin-bottom:8px" id="logcats"></div>
+<div class="row" style="margin-bottom:8px"><label class="tg"><input type="checkbox" id="lrange">Only in the time range shown</label></div>
+<div class="scroll"><table class="stack" id="logt"><thead><tr><th>Time (UTC)</th><th>Hours</th><th>Category</th><th>Who or what</th><th>Entry</th></tr></thead><tbody></tbody></table></div>
+</section>
+
+<section class="band exps" id="allexp">
+<h2>All experiments on MN01</h2>
+<p class="meta">Open one to see its charts, log, notes and write-up. Tick others to compare them with the open one on one axis, counted from each one's time zero.</p>
+<div class="scroll"><table class="stack" id="expt"><thead><tr><th>Experiment</th><th>Time zero</th><th>Length</th><th>OD readings</th><th>Electrolysis</th><th>Compare</th></tr></thead><tbody></tbody></table></div>
+</section>
+
+<section class="band wu" id="wusec">
+<div class="chead"><h2 id="wuh">Automatic write-up</h2><span class="row"><button type="button" id="wucopy">Copy the write-up as text</button><span class="meta" id="wumsg"></span></span></div>
+<p class="meta">Built by code from the experiment's data and log, not written by AI: the same data always gives the same text. It is rebuilt each time the data is refreshed.</p>
+<div id="wu"></div>
+</section>
+
+<footer class="band foot">
+<p>Data: MN01's own Pioreactor database, read only, refreshed when Martin asks. OD readings are raw voltages scaled by Pioreactor, not calibrated to cell density. Electrolysis periods come from the applied LED channel D changes, so ON phases the Pi refused show as off. Time zero is the inoculation where a lab note records it, otherwise the first OD reading. Log lines are sorted into categories by fixed rules; lab notes can carry a tag (#crit, #fault, #lab, #in, #out) to set theirs. Data licence: <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, credit AMYBO and the people who ran each experiment. Saved views, stories and notes are visible to everyone who can open this page.</p>
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.iife.min.js"></script>
+<!--DSP_ROUTE-->
+<script src="/dsp/amybo.js"></script>
+<script>
+{
+const ARTIFACT_URL = location.origin + location.pathname;
+const DEFAULT_EXP = (window.DSP_ROUTE && window.DSP_ROUTE.exp) || "glas26dec";
+const CH = ["45","90","135"];
+const CAT = ["--k1","--k2","--k3","--k4","--k5","--k6","--k7","--k8"];
+const EVC = {critical:{v:"--ev1", dash:[]}, fault:{v:"--ev2", dash:[6,4]}, lab:{v:"--ev3", dash:[2,3]}, presence:{v:"--ev4", dash:[]}, job:{v:"--ev5", dash:[2,4]}, system:{v:"--ev6", dash:[1,4]}};
+const BAND_COL = {"el-2.5":"#4f8fe6","el-5":"#f2b84b","el-10":"#e08a3c","el-gap":"#e04848","odpause-5":"#c9bdf5","odpause-10":"#9d8ae6","odpause-60":"#6a4ce2","off-120":"#7fd1bd","off-240":"#2a9d8f","presence":"#9aa3b2","sparge":"#8a8f98","el-on":"#6a4ce2"};
+const BAND_ORDER = k => k==="el-on"?0 : k.startsWith("el-")&&k!=="el-gap"?1 : k==="el-gap"?2 : k.startsWith("odpause")?3 : k.startsWith("off-")?4 : k==="presence"?5 : 6;
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmtH = h => (Math.round(h*100)/100).toFixed(2);
+const MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const p2 = n => String(n).padStart(2,"0");
+function utcAt(ms, withSec){ const d = new Date(Math.round(ms/1000)*1000); return d.getUTCDate()+" "+MON[d.getUTCMonth()]+" "+p2(d.getUTCHours())+":"+p2(d.getUTCMinutes())+(withSec?":"+p2(d.getUTCSeconds()):""); }
+function colour(v){const el=document.createElement("span");el.style.color="var("+v+")";document.body.appendChild(el);const c=getComputedStyle(el).color;el.remove();return c}
+function lowerBound(a,x){let lo=0,hi=a.length;while(lo<hi){const m=(lo+hi)>>1;if(a[m]<x)lo=m+1;else hi=m}return lo}
+function pctl(a,p){if(!a.length) return null; a.sort((x,y)=>x-y); const r=(a.length-1)*p/100, lo=Math.floor(r), hi=Math.ceil(r); return a[lo]+(a[hi]-a[lo])*(r-lo)}
+const clone = o => JSON.parse(JSON.stringify(o));
+const hexOK = c => /^#[0-9a-f]{6}$/i.test(c||"");
+function rgba(hex, a){ const n = parseInt(hex.slice(1),16); return "rgba("+(n>>16&255)+","+(n>>8&255)+","+(n&255)+","+a+")"; }
+
+let IDX = null, X = null, plots = [], db = null, user = null, me = null, isOwner = false, ownerId = null;
+const EX = {}, loading = {};
+let viewsDocs = [], notesDocs = [], storyDocs = [], openView = null, names = {};
+let story = null, step = 0, editing = null, edStory = null, touched = false;
+const DEF = {v:3, exp:DEFAULT_EXP, mode:"time", win:null, cmp:{on:false, with:[], m:"45"}, ch:{"45":true,"90":true,"135":true}, gr:true, temp:true, x0:null, x1:null,
+  set:{on:false,s:60}, spg:{on:false,m:0}, cyc:{on:false,p:20,raw:true}, y:"raw", x:"h",
+  lines:{critical:true, fault:true, lab:false, presence:false, job:false, system:false, notes:true}, bands:{"el-gap":{on:true}}};
+let S = clone(DEF);
+const utc = (h, withSec) => utcAt(X.T0 + h*3600000, withSec);
+
+// ---------- data ----------
+async function fetchJSON(url, label){
+  const r = await fetch(url); if(!r.ok) throw new Error(url);
+  const len = +r.headers.get("Content-Length") || 0;
+  const rd = r.body.getReader(); const parts = []; let got = 0;
+  for(;;){const {done,value} = await rd.read(); if(done) break; parts.push(value); got += value.length;
+    if(label){ $("status").textContent = "Loading " + label + "… " + (got/1e6).toFixed(1) + " MB" + (len ? " of " + (len/1e6).toFixed(1) : "");
+      $("prog").style.opacity = 1; $("prog").style.width = len ? (100*got/len)+"%" : Math.min(95, got/2e4)+"%"; } }
+  const buf = new Uint8Array(got); let o = 0; for(const p of parts){buf.set(p,o); o += p.length}
+  if(label){ $("prog").style.width = "100%"; setTimeout(()=>$("prog").style.opacity=0, 400); }
+  return JSON.parse(new TextDecoder().decode(buf));
+}
+function getExp(slug){
+  if(EX[slug]) return Promise.resolve(EX[slug]);
+  if(!loading[slug]){ const meta = IDX.experiments.find(e=>e.slug===slug);
+    loading[slug] = fetchJSON(window.DSP_DATA + "exp/"+slug+".json", meta ? meta.label : slug).then(D => (EX[slug] = prep(D))); }
+  return loading[slug];
+}
+function prep(D){
+  const H = {}, n = D.od.t.length;
+  H.od = D.od.t.map(t => t/3600); H.gr = D.gr.t.map(t => t/3600); H.temp = D.temp.t.map(t => t/3600);
+  H.end = Math.max(H.od[n-1]||0, H.gr[H.gr.length-1]||0, H.temp[H.temp.length-1]||0, 0.01);
+  H.sinceOff = new Float64Array(n); H.win = new Int32Array(n); H.spIdx = new Int32Array(n);
+  let j = -1, k = -1;
+  for(let i=0;i<n;i++){ const t = D.od.t[i];
+    while(j+1 < D.electrolysis.length && D.electrolysis[j+1][0] <= t) j++;
+    if(j >= 0 && t < D.electrolysis[j][1]){ H.sinceOff[i]=0; H.win[i]=-1 } else { H.sinceOff[i] = j>=0 ? t - D.electrolysis[j][1] : Infinity; H.win[i] = j }
+    while(k+1 < D.sparge.length && D.sparge[k+1][0] <= t) k++; H.spIdx[i]=k; }
+  for(const c of CH) if(!D.od[c] || D.od[c].length !== n) D.od[c] = new Array(n).fill(null);
+  // background bands, in hours
+  H.bands = {};
+  const add = (kind, label, a, b) => { (H.bands[kind] = H.bands[kind] || {label, iv:[]}).iv.push([a/3600, b/3600]); };
+  for(const p of D.periods || []) add(p.kind, p.label, p.t0, p.t1);
+  for(const [a,b] of D.sparge) add("sparge", "CO2 sparge", a, b);
+  for(const [a,b] of D.electrolysis) add("el-on", "Electrolysis ON phases (strip at the foot)", a, b);
+  H.ev = D.log.map(e => ({...e, h: e.t/3600}));
+  return {D, H, slug: D.slug, T0: Date.parse(D.t0)};
+}
+function series(E){
+  const {D, H} = E, n = H.od.length, raw = {}, keepM = new Uint8Array(n);
+  for(let i=0;i<n;i++){ let ok = true;
+    if(S.set.on && !(H.sinceOff[i] >= S.set.s)) ok = false;
+    if(ok && S.spg.on){ const k = H.spIdx[i]; if(k >= 0 && D.od.t[i] <= D.sparge[k][1] + S.spg.m*60) ok = false; }
+    keepM[i] = ok ? 1 : 0; }
+  for(const c of CH) raw[c] = D.od[c].map((v,i) => keepM[i] ? v : null);
+  let cyc = null;
+  if(S.cyc.on){ const groups = new Map();
+    for(let i=0;i<n;i++){ if(!keepM[i] || H.win[i] < 0) continue; const w = H.win[i];
+      let g = groups.get(w); if(!g){ g = {t:[], v:{"45":[],"90":[],"135":[]}}; groups.set(w,g); }
+      g.t.push(H.od[i]); for(const c of CH) if(D.od[c][i]!=null) g.v[c].push(D.od[c][i]); }
+    cyc = {t:[], "45":[], "90":[], "135":[], n:[]};
+    for(const [,g] of [...groups].sort((a,b)=>a[0]-b[0])){ cyc.t.push((g.t[0]+g.t[g.t.length-1])/2); cyc.n.push(g.t.length);
+      for(const c of CH) cyc[c].push(pctl(g.v[c].slice(), S.cyc.p)); } }
+  return {raw, cyc, keepM};
+}
+const winMode = () => S.mode === "win" && X && X.D.electrolysis.length > 0;
+const comparing = () => !winMode() && S.cmp.on && S.cmp.with.some(s => s !== S.exp && EX[s]);
+function cmpList(){ return [S.exp, ...S.cmp.with.filter(s => s !== S.exp)].filter(s => EX[s]); }
+function endAll(){ return comparing() ? Math.max(...cmpList().map(s => EX[s].H.end)) : X.H.end; }
+function rangeNow(){ return [S.x0 ?? 0, S.x1 ?? endAll()]; }
+function bandState(k){ const b = S.bands[k] || {}; return {on: !!b.on, col: hexOK(b.col) ? b.col : (BAND_COL[k] || "#9aa3b2")}; }
+
+// ---------- OFF windows ----------
+function windows(){ const on = X.D.electrolysis, out = [];
+  for(let i=0;i<on.length;i++){ const a = on[i][1], b = i+1 < on.length ? on[i+1][0] : Math.min(a + 600, X.D.od.t[X.D.od.t.length-1] + 5); if(b > a) out.push([a,b]); }
+  return out; }
+function pickWindow(target){ const ws = windows(); if(!ws.length) return null; let best = ws[0], bd = Infinity;
+  for(const w of ws){ const d = Math.abs(w[0] - target); if(d < bd){ bd = d; best = w; } } return best[0]; }
+function pauseAt(t){ for(const p of X.D.periods || []) if(p.kind.startsWith("odpause-") && p.t0 <= t && t < p.t1) return +p.kind.slice(8); return null; }
+
+// ---------- charts ----------
+function ticks(u, ax, min, max){
+  if(winMode()){ const span = max-min, inc = [5,10,15,20,30,60].find(i => span/i <= Math.max(2, Math.floor(u.bbox.width/devicePixelRatio/70))) || 60; const out = []; for(let v = Math.ceil(min/inc)*inc; v <= max; v += inc) out.push(v); return out; }
+  const W = u.bbox.width / devicePixelRatio, want = Math.max(2, Math.floor(W/110)), span = max-min;
+  const incs = [1/60,2/60,5/60,10/60,15/60,0.5,1,2,3,6,12,24,48,96,168];
+  const inc = incs.find(i => span/i <= want) || 168;
+  let off = 0;
+  if(S.x === "utc" && !comparing()){ const d = new Date(X.T0); const h0 = d.getUTCHours() + d.getUTCMinutes()/60 + d.getUTCSeconds()/3600; off = ((h0 % inc) + inc) % inc; }
+  const out = []; const k = Math.ceil((min+off)/inc - 1e-9);
+  for(let v = k*inc - off; v <= max + 1e-9; v += inc) out.push(+v.toFixed(6));
+  return out;
+}
+function tickLabel(u, vals){
+  if(winMode()) return vals.map(v => v.toFixed(0)+" s");
+  return vals.map(v => { if(S.x === "h" || comparing()) return (v%1 ? v.toFixed(Math.abs(v%0.25)>1e-6?2:1) : v.toFixed(0)) + " h";
+    const s = utc(v); const hm = s.slice(-5); return hm === "00:00" ? s.slice(0,-6) : hm; });
+}
+function drawBands(u, main){
+  if(comparing() || winMode()) return;
+  const H = X.H, ctx = u.ctx, a = u.scales.x.min, b = u.scales.x.max, top = u.bbox.top, h = u.bbox.height, dpr = devicePixelRatio;
+  const P = v => u.valToPos(v,"x",true);
+  ctx.save();
+  for(const k of Object.keys(H.bands).sort((x,y)=>BAND_ORDER(y)-BAND_ORDER(x))){ const st = bandState(k); if(!st.on) continue;
+    if(k === "el-on"){ if(!main) continue; ctx.fillStyle = st.col; const fh = 5*dpr;
+      for(const [s,e] of H.bands[k].iv){ if(e < a || s > b) continue; const x0 = P(s), x1 = Math.max(P(e), x0+dpr); ctx.fillRect(x0, top+h-fh, x1-x0, fh); } continue; }
+    ctx.fillStyle = rgba(st.col, k==="sparge" ? 0.35 : 0.24);
+    for(const [s,e] of H.bands[k].iv){ if(e < a || s > b) continue; const x0 = P(Math.max(s,a)), x1 = Math.max(P(Math.min(e,b)), x0+1.5*dpr); ctx.fillRect(x0, top, x1-x0, h); } }
+  ctx.restore();
+}
+function visibleEvents(a, b){ if(!X) return []; return X.H.ev.filter(e => S.lines[e.cat] && e.h >= a && e.h <= b); }
+function drawLines(u, main){
+  if(comparing() || winMode()) return;
+  const ctx = u.ctx, a = u.scales.x.min, b = u.scales.x.max, top = u.bbox.top, h = u.bbox.height, dpr = devicePixelRatio;
+  const P = v => u.valToPos(v,"x",true);
+  ctx.save();
+  for(const cat of ["system","job","presence","lab","fault","critical"]){ if(!S.lines[cat]) continue;
+    ctx.strokeStyle = colour(EVC[cat].v); ctx.lineWidth = (cat==="critical"||cat==="fault" ? 1.5 : 1)*dpr; ctx.setLineDash(EVC[cat].dash.map(x=>x*dpr));
+    for(const e of X.H.ev){ if(e.cat !== cat || e.h < a || e.h > b) continue; const x = Math.round(P(e.h)) + 0.5;
+      ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, top+h); ctx.stroke(); } }
+  ctx.setLineDash([]);
+  if(main && S.lines.notes){ const car = colour("--car"), bg = colour("--bg"); ctx.font = (11*dpr)+"px Literata, Georgia, serif"; ctx.textAlign="center"; ctx.textBaseline="middle";
+    for(const n of noteMarks()){ if(n.t1 < a || n.t0 > b) continue; const s = Math.max(n.t0,a), e = Math.min(n.t1,b);
+      const x0 = P(s), x1 = Math.max(P(e), x0+2*dpr), y = top + 9*dpr;
+      ctx.strokeStyle = car; ctx.lineWidth = 2*dpr; ctx.beginPath(); ctx.moveTo(x0,y); ctx.lineTo(x1,y); ctx.moveTo(x0,y-4*dpr); ctx.lineTo(x0,y+4*dpr); ctx.moveTo(x1,y-4*dpr); ctx.lineTo(x1,y+4*dpr); ctx.stroke();
+      const cx = (x0+x1)/2; ctx.fillStyle = car; ctx.beginPath(); ctx.arc(cx, y+11*dpr, 8*dpr, 0, 7); ctx.fill(); ctx.fillStyle = bg; ctx.fillText(String(n.num), cx, y+11*dpr); } }
+  ctx.restore();
+}
+function hoverInfo(u){
+  if(comparing() || winMode() || u.cursor.left == null || u.cursor.left < 0){ return; }
+  const h = u.posToVal(u.cursor.left, "x"), tol = (u.scales.x.max - u.scales.x.min) * 8 / (u.bbox.width/devicePixelRatio);
+  let best = null, bd = tol;
+  for(const e of visibleEvents(h - tol, h + tol)){ const d = Math.abs(e.h - h); if(d <= bd){ bd = d; best = e; } }
+  const inBands = Object.keys(X.H.bands).filter(k => bandState(k).on && k !== "el-on" && X.H.bands[k].iv.some(([s,e]) => s <= h && h <= e)).map(k => X.H.bands[k].label);
+  const parts = [];
+  if(best) parts.push(catLabel(best.cat) + ", " + (best.iso ? best.iso.slice(0,16).replace("T"," ") : utc(best.h)) + " UTC: " + best.msg);
+  if(inBands.length) parts.push("In: " + [...new Set(inBands)].join("; ") + ".");
+  $("evinfo").textContent = parts.join("  ");
+}
+const sync = uPlot.sync("dsp");
+function selected(u){ const sel = u.select; if(!sel || sel.width < 3 || winMode()) return;
+  const a = u.posToVal(sel.left, "x"), b = u.posToVal(sel.left + sel.width, "x");
+  u.setSelect({left:0, top:0, width:0, height:0}, false);
+  S.x0 = Math.max(0, a); S.x1 = Math.min(endAll(), b); touch(); syncInputs(); build(); renderLog(); markDirty(); }
+function mk(el, data, ser, opts){
+  const xlab = winMode() ? "Seconds after OFF" : (S.x==="h"||comparing()) ? "Hours" : "UTC";
+  const xs = opts.xr || rangeNow();
+  const o = { width: el.clientWidth || 600, height: opts.h, cursor: {sync:{key: opts.nosync ? "w" : sync.key, setSeries:false}, drag:{x:!winMode(), y:false, setScale:false}},
+    scales: {x:{time:false, min: xs[0], max: xs[1]}, y:{auto:true}},
+    axes: [{stroke: colour("--ink2"), grid:{stroke: colour("--rule"), width:1}, ticks:{stroke: colour("--rule")}, splits: ticks, values: tickLabel, font: "12px Literata, Georgia, serif"},
+           {stroke: colour("--ink2"), grid:{stroke: colour("--rule"), width:1}, ticks:{stroke: colour("--rule")}, size: 64, font: "12px Literata, Georgia, serif", values: opts.axfmt ? (u,v)=>v.map(x=>opts.axfmt(x)) : undefined}],
+    series: [{label: xlab, value:(u,v)=> v==null ? "–" : (winMode() ? v.toFixed(0)+" s" : (S.x==="h"||comparing()) ? fmtH(v)+" h" : utc(v,true))}, ...ser],
+    legend: {live:true},
+    hooks: {drawClear:[u => { if(opts.pre) opts.pre(u); drawBands(u, opts.main); }], draw:[u => drawLines(u, opts.main)], setSelect:[selected], setCursor:[u => { if(opts.main) hoverInfo(u); }]} };
+  const p = new uPlot(o, data, el);
+  if(!winMode()) p.over.addEventListener("dblclick", ()=>{ S.x0 = null; S.x1 = null; touch(); syncInputs(); build(); renderLog(); markDirty(); });
+  return p;
+}
+function firstIn(ts, vs, a, b){ const got = []; for(let i = lowerBound(ts, a); i < ts.length && ts[i] <= b; i++){ if(vs[i]==null) continue; if(ts[i] > a + 0.25 && got.length >= 3) break; got.push(vs[i]); }
+  if(!got.length) return null; got.sort((x,y)=>x-y); return got[got.length>>1]; }
+function build(){
+  if(!X) return;
+  for(const p of plots) p.destroy(); plots = []; $("pod").innerHTML = "";
+  const cmp = comparing(), win = winMode();
+  $("wgr").hidden = cmp || win || !S.gr; $("wtemp").hidden = cmp || win || !S.temp; $("lb").hidden = cmp || win; $("fch").hidden = $("fpan").hidden = cmp || win;
+  $("winbar").hidden = !win; $("frange").hidden = win; $("fcmp").hidden = win; $("hint").hidden = win; $("evinfo").textContent = "";
+  $("cmode").value = win ? "win" : "time";
+  const W = $("pod").clientWidth, Hmain = Math.max(280, Math.min(460, Math.round(W*0.42)));
+  const [a,b] = rangeNow();
+  showRange();
+  if(win){ buildWindow(); window.__plots = plots; tagLogged(); return; }
+  if(cmp){ buildCompare(Hmain, a, b); window.__plots = plots; return; }
+  renderLB();
+  const sr = series(X); X.last = sr;
+  const base = {};
+  if(S.y === "pct") for(const c of CH) base[c] = S.cyc.on ? firstIn(sr.cyc.t, sr.cyc[c], a, b) : firstIn(X.H.od, sr.raw[c], a, b);
+  const scale = (c, v) => v==null ? null : (S.y==="pct" ? (base[c] ? 100*v/base[c] : null) : v);
+  const fmt = S.y==="pct" ? (v => v==null ? "–" : v.toFixed(2)+" %") : (v => v==null ? "–" : v.toPrecision(5));
+  const odS = [], odD = [];
+  const chs = CH.filter(c => S.ch[c] && X.D.angles.includes(+c));
+  if(!S.cyc.on){
+    odD.push(X.H.od);
+    for(const c of chs){ odS.push({label: c+"°", stroke: colour("--s"+c), width:1.25, points:{show:false}, value:(u,v)=>fmt(v)}); odD.push(sr.raw[c].map(v=>scale(c,v))); }
+  } else {
+    const rt = S.cyc.raw ? X.H.od : [], ct = sr.cyc.t, src = [];
+    let i=0, j=0; while(i<rt.length || j<ct.length){ if(j>=ct.length || (i<rt.length && rt[i] <= ct[j])) src.push(["r",i++]); else src.push(["c",j++]); }
+    odD.push(src.map(([s,x]) => s==="r" ? rt[x] : ct[x]));
+    for(const c of chs){
+      if(S.cyc.raw){ odS.push({label: c+"° readings", stroke: colour("--s"+c), alpha:0.35, width:0, paths:()=>null, points:{show:true, size:3, width:0, fill: colour("--s"+c)}, value:(u,v)=>fmt(v)});
+        odD.push(src.map(([s,x]) => s==="r" ? scale(c, sr.raw[c][x]) : undefined)); }
+      odS.push({label: c+"° p"+S.cyc.p+" per OFF window", stroke: colour("--s"+c), width:2, points:{show:true, size:6, fill: colour("--s"+c)}, value:(u,v)=>fmt(v)});
+      odD.push(src.map(([s,x]) => s==="c" ? scale(c, sr.cyc[c][x]) : undefined)); }
+  }
+  $("odh").textContent = "Optical density";
+  plots.push(mk(div("pod"), odD, odS, {h: Hmain, main:true, axfmt: S.y==="pct" ? (v=>v.toFixed(0)+" %") : null}));
+  if(S.gr) plots.push(mk($("pgrw"), [X.H.gr, X.D.gr.v], [{label:"Growth rate", stroke: colour("--sgr"), width:1.25, value:(u,v)=> v==null?"–":v.toFixed(4)+" /h"}], {h:190, axfmt:v=>v.toFixed(2)}));
+  if(S.temp) plots.push(mk($("ptempw"), [X.H.temp, X.D.temp.v], [{label:"Temperature", stroke: colour("--stemp"), width:1.25, value:(u,v)=> v==null?"–":v.toFixed(2)+" °C"}], {h:170, axfmt:v=>v.toFixed(2)}));
+  for(const p of plots) sync.sub(p);
+  window.__plots = plots; tagLogged();
+  const kept = sr.keepM.reduce((s,v)=>s+v,0), n = X.H.od.length;
+  $("status").textContent = (n ? ((S.set.on||S.spg.on) ? kept.toLocaleString("en-GB")+" of "+n.toLocaleString("en-GB")+" OD readings pass the filters. " : n.toLocaleString("en-GB")+" OD readings. ") : "No OD readings in this experiment. ")
+    + (S.cyc.on ? sr.cyc.t.length.toLocaleString("en-GB")+" OFF windows with readings. " : "") + "Time zero: " + X.D.t0What + ". Point at a line for what happened.";
+}
+function div(parent){ const d = document.createElement("div"); $(parent).appendChild(d); return d; }
+function buildWindow(){
+  const ws = windows(); if(S.win == null) S.win = pickWindow(((rangeNow()[0] + rangeNow()[1]) / 2) * 3600);
+  let wi = ws.findIndex(w => Math.abs(w[0] - S.win) < 1); if(wi < 0){ S.win = pickWindow(S.win); wi = ws.findIndex(w => Math.abs(w[0] - S.win) < 1); }
+  const [a, b] = ws[wi], len = b - a, pause = pauseAt(a);
+  const i0 = lowerBound(X.D.od.t, a), i1 = lowerBound(X.D.od.t, b);
+  const xs = []; for(let i=i0;i<i1;i++) xs.push(+(X.D.od.t[i] - a).toFixed(1));
+  $("odh").textContent = "One OFF window: every reading, each angle on its own scale";
+  $("wlabel").textContent = "Electrolysis OFF at " + utcAt(X.T0 + a*1000, true) + " UTC (" + fmtH(a/3600) + " h), ON again " + len.toFixed(0) + " s later. Window " + (wi+1) + " of " + ws.length + ".";
+  $("wprev").disabled = wi <= 0; $("wnext").disabled = wi >= ws.length - 1;
+  const pre = u => { const ctx = u.ctx, top = u.bbox.top, h = u.bbox.height, P = v => u.valToPos(v,"x",true);
+    ctx.save(); if(pause){ ctx.fillStyle = rgba("#9aa3b2", 0.22); ctx.fillRect(P(0), top, P(Math.min(pause, len)) - P(0), h); } ctx.restore(); };
+  const lines = [];
+  for(const c of CH){ if(!X.D.angles.includes(+c)) continue; const vs = []; for(let i=i0;i<i1;i++) vs.push(X.D.od[c][i]);
+    const ok = vs.filter(v=>v!=null); const lo = Math.min(...ok), hi = Math.max(...ok), md = ok.slice().sort((x,y)=>x-y)[ok.length>>1];
+    const hd = document.createElement("h3"); hd.className = "wh"; hd.textContent = c + "°: " + ok.length + " readings, " + (ok.length ? lo.toPrecision(4) + " to " + hi.toPrecision(4) + ", spread " + (100*(hi-lo)/md).toFixed(1) + " % of the median" : "none"); $("pod").appendChild(hd);
+    lines.push(c+"° spread "+(ok.length ? (100*(hi-lo)/md).toFixed(1)+" %" : "–"));
+    plots.push(mk(div("pod"), [xs, vs], [{label: c+"°", stroke: colour("--s"+c), width:1.5, points:{show:true, size:7, fill: colour("--s"+c)}, value:(u,v)=> v==null?"–":v.toPrecision(5)}], {h:170, xr:[0, len], nosync:false, pre, axfmt: v => v.toPrecision(3)})); }
+  $("status").textContent = "Grey: OD paused for " + (pause ?? "?") + " s after electrolysis switched off. Readings every 5 s until electrolysis switches on again. " + lines.join(", ") + ".";
+}
+$("wprev").addEventListener("click", () => { const ws = windows(); const i = ws.findIndex(w => Math.abs(w[0]-S.win) < 1); if(i > 0){ S.win = ws[i-1][0]; touch(); build(); markDirty(); } });
+$("wnext").addEventListener("click", () => { const ws = windows(); const i = ws.findIndex(w => Math.abs(w[0]-S.win) < 1); if(i >= 0 && i < ws.length-1){ S.win = ws[i+1][0]; touch(); build(); markDirty(); } });
+$("cmode").addEventListener("change", e => { S.mode = e.target.value; if(S.mode === "win" && !X.D.electrolysis.length){ S.mode = "time"; $("status").textContent = "This experiment has no electrolysis, so it has no OFF windows."; }
+  if(S.mode === "win") S.win = null; touch(); build(); markDirty(); });
+function buildCompare(Hm, a, b){
+  const m = S.cmp.m, isOD = CH.includes(m), list = cmpList();
+  const per = list.map(slug => { const E = EX[slug]; let t, v;
+    if(isOD){ const sr = series(E); if(S.cyc.on){ t = sr.cyc.t; v = sr.cyc[m]; } else { t = E.H.od; v = sr.raw[m]; } }
+    else if(m === "gr"){ t = E.H.gr; v = E.D.gr.v; } else { t = E.H.temp; v = E.D.temp.v; }
+    let base = null; if(S.y === "pct" && isOD) base = firstIn(t, v, a, b);
+    return {slug, E, t, v: (S.y==="pct" && isOD) ? v.map(x => x==null||!base ? null : 100*x/base) : v}; });
+  const all = []; for(const p of per) for(const t of p.t) all.push(t);
+  const xs = Float64Array.from(all).sort(); const ux = []; for(let i=0;i<xs.length;i++) if(i===0 || xs[i]!==xs[i-1]) ux.push(xs[i]);
+  const data = [ux], ser = [];
+  const unit = isOD ? (S.y==="pct" ? " %" : "") : (m==="gr" ? " /h" : " °C");
+  const fmt = v => v==null ? "–" : (isOD && S.y!=="pct" ? v.toPrecision(5) : v.toFixed(isOD?2:(m==="gr"?4:2))) + unit;
+  for(const p of per){ const col = colour(CAT[IDX.experiments.findIndex(e=>e.slug===p.slug) % CAT.length]);
+    const arr = new Array(ux.length); let j = 0; for(let i=0;i<p.t.length;i++){ while(ux[j] < p.t[i]) j++; arr[j] = p.v[i]; }
+    ser.push({label: p.E.D.label, stroke: col, width: S.cyc.on && isOD ? 2 : 1.25, points:{show: S.cyc.on && isOD, size:5, fill: col}, value:(u,v)=>fmt(v)});
+    data.push(arr); }
+  const what = isOD ? "OD "+m+"°"+(S.cyc.on ? ", p"+S.cyc.p+" per OFF window" : "")+(S.y==="pct" ? ", % of start of range" : "") : (m==="gr" ? "Growth rate (per hour)" : "Temperature (°C)");
+  $("odh").textContent = "Comparison: " + what;
+  plots.push(mk(div("pod"), data, ser, {h: Hm, main:true, axfmt: isOD ? (S.y==="pct" ? (v=>v.toFixed(0)+" %") : null) : (v=>v.toFixed(2))}));
+  $("status").textContent = "Comparing " + list.length + " experiments by hours since each one's time zero: " + list.map(s => EX[s].D.label + " (" + EX[s].D.t0What + ")").join("; ") + ". Hover for values.";
+}
+let rz = null; new ResizeObserver(()=>{ clearTimeout(rz); rz = setTimeout(build, 150) }).observe($("pod"));
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", build);
+new MutationObserver(build).observe(document.documentElement, {attributes:true, attributeFilter:["data-theme"]});
+
+// ---------- angle labels as logged ----------
+function logged(c){ const m = X && X.D.loggedAs; return m && m[c] != null ? "Logged by the Pioreactor as " + m[c] + "°" : ""; }
+function tagLogged(){ if(!X) return; const m = X.D.loggedAs;
+  for(const c of CH){ const t = logged(c); const lab = $("c"+c) && $("c"+c).closest("label"); if(lab) lab.title = t; }
+  if(!m || comparing()) return;
+  for(const th of document.querySelectorAll("#pod .u-legend th, #pod h3.wh")){ const k = th.textContent.trim().match(/^(45|135)°/); if(k){ th.title = logged(k[1]);
+      if(!th.querySelector(".lg")){ const sp = document.createElement("span"); sp.className = "lg"; sp.textContent = " (logged " + m[k[1]] + "°)"; th.appendChild(sp); } } } }
+
+// ---------- lines and bands controls ----------
+function catLabel(k){ const c = X && (X.D.categories||[]).find(c=>c.key===k); return c ? c.label : k; }
+function renderLB(){
+  const cats = X.D.categories || [];
+  $("lines").innerHTML = cats.map(c => "<label class='tg chip'><input type='checkbox' data-line='"+esc(c.key)+"'"+(S.lines[c.key]?" checked":"")+"><span class='ln "+esc(c.key)+"'></span>"+esc(c.label)+" <span class='meta'>"+c.count+"</span></label>").join("")
+    + "<label class='tg chip'><input type='checkbox' data-line='notes'"+(S.lines.notes?" checked":"")+"><span class='sw' style='background:var(--car)'></span>Notes</label>";
+  const ks = Object.keys(X.H.bands).sort((x,y)=>BAND_ORDER(x)-BAND_ORDER(y) || x.localeCompare(y, "en", {numeric:true}));
+  $("bands").innerHTML = ks.map(k => { const st = bandState(k);
+    return "<span class='tg chip'><input type='checkbox' aria-label='Show "+esc(X.H.bands[k].label)+"' data-band='"+esc(k)+"'"+(st.on?" checked":"")+"><input type='color' aria-label='Colour for "+esc(X.H.bands[k].label)+"' data-bcol='"+esc(k)+"' value='"+esc(st.col)+"'>"+esc(X.H.bands[k].label)+"</span>"; }).join("") || "<span class='meta'>None in this experiment.</span>";
+}
+$("lb").addEventListener("change", e => { const t = e.target;
+  if(t.dataset.line){ S.lines[t.dataset.line] = t.checked; }
+  else if(t.dataset.band){ const k = t.dataset.band; S.bands[k] = {...bandState(k), on: t.checked}; }
+  else if(t.dataset.bcol){ const k = t.dataset.bcol; S.bands[k] = {...bandState(k), col: t.value, on: true}; }
+  else return; touch(); build(); renderLog(); markDirty(); });
+$("lb").addEventListener("input", e => { const t = e.target; if(!t.dataset.bcol) return; const k = t.dataset.bcol; S.bands[k] = {...bandState(k), col: t.value, on: true}; for(const p of plots) p.redraw(false); });
+
+// ---------- controls <-> state ----------
+const B = [["c45",()=>S.ch["45"],v=>S.ch["45"]=v],["c90",()=>S.ch["90"],v=>S.ch["90"]=v],["c135",()=>S.ch["135"],v=>S.ch["135"]=v],
+  ["pgr",()=>S.gr,v=>S.gr=v],["ptemp",()=>S.temp,v=>S.temp=v],["fset",()=>S.set.on,v=>S.set.on=v],["fspg",()=>S.spg.on,v=>S.spg.on=v],
+  ["fcyc",()=>S.cyc.on,v=>S.cyc.on=v],["fraw",()=>S.cyc.raw,v=>S.cyc.raw=v],["cmpon",()=>S.cmp.on,v=>S.cmp.on=v]];
+const N = [["fsets",()=>S.set.s,v=>S.set.s=v],["fspgm",()=>S.spg.m,v=>S.spg.m=v],["fcycp",()=>S.cyc.p,v=>S.cyc.p=v]];
+function syncInputs(){ for(const [id,g] of B) $(id).checked = !!g(); for(const [id,g] of N) $(id).value = g();
+  $("ymode").value = S.y; $("xmode").value = S.x; $("cmpm").value = S.cmp.m; $("xmode").disabled = comparing(); showRange(); renderExps(); }
+function showRange(){ if(!X) return; const [a,b] = rangeNow(); $("x0").value = fmtH(a); $("x1").value = fmtH(b); $("attrange").textContent = fmtH(a)+" to "+fmtH(b)+" h"; }
+function touch(){ touched = true; }
+for(const [id,,s] of B) $(id).addEventListener("change", async e => { s(e.target.checked); touch(); if(id==="cmpon") await loadCompare(); syncInputs(); build(); markDirty(); });
+for(const [id,,s] of N) $(id).addEventListener("change", e => { const v = +e.target.value; if(isFinite(v)){ s(Math.max(+e.target.min||0, Math.min(+e.target.max||1e9, v))); touch(); build(); markDirty(); } });
+$("ymode").addEventListener("change", e => { S.y = e.target.value; touch(); build(); markDirty(); });
+$("xmode").addEventListener("change", e => { S.x = e.target.value; touch(); build(); markDirty(); });
+$("cmpm").addEventListener("change", e => { S.cmp.m = e.target.value; touch(); build(); markDirty(); });
+for(const id of ["x0","x1"]) $(id).addEventListener("change", () => { const a = +$("x0").value, b = +$("x1").value; if(isFinite(a)&&isFinite(b)&&b>a){ S.x0=a; S.x1=b; touch(); build(); renderLog(); markDirty(); } });
+for(const btn of document.querySelectorAll("[data-r]")) btn.addEventListener("click", () => { const r = btn.dataset.r;
+  if(r==="all"){S.x0=null;S.x1=null} else { S.x1 = endAll(); S.x0 = Math.max(0, S.x1 - +r); } touch(); syncInputs(); build(); renderLog(); markDirty(); });
+async function loadCompare(){ if(!S.cmp.on) return; try{ await Promise.all(S.cmp.with.map(getExp)); }catch(e){ $("status").textContent = "An experiment to compare could not be loaded."; } }
+
+// ---------- experiments list ----------
+function renderExps(){
+  if(!IDX) return;
+  $("expsel").innerHTML = IDX.experiments.map(e => "<option value='"+esc(e.slug)+"'"+(e.slug===S.exp?" selected":"")+">"+esc(e.label)+"</option>").join("");
+  $("expt").tBodies[0].innerHTML = IDX.experiments.map((e,i) => { const cur = e.slug === S.exp;
+    return "<tr"+(cur?" class='cur-row'":"")+"><td><span class='sw' style='background:var("+CAT[i % CAT.length]+")'></span> "+(cur ? "<b>"+esc(e.label)+"</b> (open)" : "<a href='#e-"+esc(e.slug)+"' data-exp='"+esc(e.slug)+"'>"+esc(e.label)+"</a>")+"</td>"
+      +"<td class='t'>"+esc(e.t0 ? utcAt(Date.parse(e.t0)) + " UTC" : "–")+"<div class='meta'>"+esc(e.t0What)+"</div></td><td class='t'>"+esc(e.hours.toFixed(1))+" h</td><td class='t'>"+esc(e.odRows.toLocaleString("en-GB"))+"</td><td>"+(e.electrolysis ? "yes" : "no")+"</td>"
+      +"<td>"+(cur ? "<span class='meta'>open</span>" : "<label class='tg'><input type='checkbox' data-cmp='"+esc(e.slug)+"'"+(S.cmp.with.includes(e.slug)?" checked":"")+">Compare</label>")+"</td></tr>"; }).join("");
+}
+$("expsel").addEventListener("change", e => { touch(); openExp(e.target.value, true); });
+$("alllink").addEventListener("click", e => { e.preventDefault(); $("allexp").scrollIntoView({block:"start"}); });
+$("expt").addEventListener("click", e => { const a = e.target.closest("a[data-exp]"); if(!a) return; e.preventDefault(); touch(); openExp(a.dataset.exp, true).then(()=>scrollTo(0,0)); });
+$("expt").addEventListener("change", async e => { const c = e.target.closest("input[data-cmp]"); if(!c) return; const s = c.dataset.cmp; touch();
+  S.cmp.with = S.cmp.with.filter(x => x !== s); if(c.checked){ S.cmp.with.push(s); S.cmp.on = true; S.mode = "time"; }
+  if(!S.cmp.with.length) S.cmp.on = false;
+  await loadCompare(); syncInputs(); build(); markDirty(); });
+async function openExp(slug, fresh){
+  if(!IDX.experiments.some(e=>e.slug===slug)) slug = DEFAULT_EXP;
+  if(fresh){ const keepCmp = S.cmp; S = clone(DEF); S.exp = slug; S.cmp = {on:false, with:[], m:keepCmp.m}; openView = null; dirty = false; stopStory(false);
+    try{ history.replaceState(null, "", "#e-"+slug); }catch(e){} }
+  S.exp = slug; X = await getExp(slug); if(S.cmp.on) await loadCompare(); showExp();
+}
+function showExp(){
+  const D = X.D; $("title").textContent = D.label + " on " + D.unit.toUpperCase(); document.title = "AMYBO DSP: " + D.label;
+  $("blurb").textContent = D.blurb || ""; $("pulled").textContent = "Data pulled from MN01 at " + (D.pulled ? D.pulled.slice(0,16).replace("T"," ") + " UTC." : "an unknown time.");
+  $("nexp").textContent = D.label; $("angnote").hidden = !D.angleNote; $("angnote").textContent = D.angleNote ? D.angleNote + " Hover over an angle to see its logged label." : ""; $("wuh").textContent = "Automatic write-up: " + D.label;
+  const hasEl = D.electrolysis.length > 0; $("fset").disabled = $("fcyc").disabled = !hasEl; $("cmode").querySelector("[value=win]").disabled = !hasEl;
+  syncInputs(); keyFigures(); build(); renderLogCats(); renderLog(); renderViews(); renderNotes(); renderStories(); curViewBox();
+}
+
+// ---------- key figures ----------
+function keyFigures(){
+  const {D, H} = X, last = H.end, angle = D.angles.includes(45) ? "45" : String(D.angles[0] ?? "45");
+  const save = clone(S); S.set = {on:true,s:60}; S.spg = {on:true,m:0}; S.cyc = {on:true,p:20,raw:false};
+  const sr = series(X); S = save;
+  let cur = null, prev = null, what;
+  if(sr.cyc.t.length){ const ct = sr.cyc.t, cv = sr.cyc[angle], li = ct.length-1; cur = cv[li]; prev = cv[lowerBound(ct, ct[li]-24)]; what = "last OFF window (20th percentile, settled 60 s, no sparge)"; }
+  else if(H.od.length){ const i0 = lowerBound(H.od, H.od[H.od.length-1]-0.5); const v = D.od[angle].slice(i0).filter(x=>x!=null).sort((x,y)=>x-y); cur = v.length ? v[v.length>>1] : null;
+    const j0 = lowerBound(H.od, H.od[H.od.length-1]-24.5), j1 = lowerBound(H.od, H.od[H.od.length-1]-24); const w = D.od[angle].slice(j0,j1).filter(x=>x!=null).sort((x,y)=>x-y); prev = w.length ? w[w.length>>1] : null; what = "median of the last 30 minutes"; }
+  const ch = (cur!=null && prev) ? 100*(cur/prev-1) : null;
+  const gi = lowerBound(H.gr, last-1); const g = D.gr.v.slice(gi).filter(x=>x!=null).sort((x,y)=>x-y); const gm = g.length ? g[g.length>>1] : null;
+  const tv = D.temp.v.length ? D.temp.v[D.temp.v.length-1] : null;
+  const items = [[fmtH(last).replace(/\.\d+$/,"")+" h", "since time zero, to "+utc(last)+" UTC"],
+    [cur!=null ? cur.toPrecision(3) : "–", "OD "+angle+"°, "+what],
+    [ch!=null ? (ch>=0?"+":"")+ch.toFixed(1)+" %" : "–", "OD "+angle+"° change over the last 24 h, same measure"],
+    [gm!=null ? gm.toFixed(3)+" /h" : "–", "growth rate, median of the last hour"],
+    [tv!=null ? tv.toFixed(1)+" °C" : "–", "temperature, latest"]];
+  $("kf").innerHTML = items.map(([b,s]) => "<div><b>"+esc(b)+"</b><span>"+esc(s)+"</span></div>").join("");
+}
+
+// ---------- log ----------
+const logShow = {critical:true, fault:true, lab:false, presence:false, job:false, system:false};
+function renderLogCats(){ const cats = X.D.categories || [];
+  $("logcats").innerHTML = cats.map(c => "<label class='tg'><input type='checkbox' data-lc='"+esc(c.key)+"'"+(logShow[c.key]?" checked":"")+"><span class='ln "+esc(c.key)+"'></span>"+esc(c.label)+" <span class='meta'>"+c.count+"</span></label>").join(""); }
+$("logcats").addEventListener("change", e => { const k = e.target.dataset.lc; if(!k) return; logShow[k] = e.target.checked; renderLog(); });
+function renderLog(){
+  if(!X) return; const [a,b] = rangeNow();
+  const rows = X.D.log.filter(e => logShow[e.cat] && (!$("lrange").checked || (e.t/3600 >= a && e.t/3600 <= b)));
+  $("logt").tBodies[0].innerHTML = rows.map(e => "<tr><td class='t'>"+esc(e.iso ? e.iso.slice(0,19).replace("T"," ") : utc(e.t/3600, true))+"</td><td class='t'>"+esc(fmtH(e.t/3600))+"</td><td><span class='ln "+esc(e.cat)+"'></span> "+esc(catLabel(e.cat))+"</td><td>"+esc(e.src==="data"?"From the data":e.src==="remote"?"Remote user":e.src==="MC"?"Lab note (MC)":e.kind==="note"?"Lab note":e.task)+"</td><td class='m'>"+esc(e.msg)+"</td></tr>").join("")
+    || "<tr><td colspan='5'>No entries match. Tick more categories above.</td></tr>";
+}
+$("lrange").addEventListener("change", renderLog);
+
+// ---------- write-up ----------
+function wuNotes(){ return sortedNotes().map(n => { const where = n.r ? fmtH(n.r[0])+" to "+fmtH(n.r[1])+" h" : "whole experiment";
+  return n.num+". "+who(n.author)+", "+dstr(n.created)+" ("+where+"): "+n.text; }); }
+function renderWriteup(){
+  if(!X) return; const blocks = X.D.writeup || []; let html = "";
+  for(const b of blocks){
+    if(b.h) html += "<h3>"+esc(b.h)+"</h3>";
+    else if(b.p) html += "<p>"+esc(b.p)+"</p>";
+    else if(b.ul) html += "<ul>"+b.ul.map(x=>"<li>"+esc(x)+"</li>").join("")+"</ul>";
+    else if(b.table) html += "<div class='scroll'><table class='stack wut'><thead><tr>"+b.table.head.map(h=>"<th>"+esc(h)+"</th>").join("")+"</tr></thead><tbody>"+b.table.rows.map(r=>"<tr>"+r.map(c=>"<td>"+esc(c)+"</td>").join("")+"</tr>").join("")+"</tbody></table></div>";
+  }
+  const ns = wuNotes(); html += ns.length ? "<ol class='wun'>"+ns.map(x=>"<li>"+esc(x.replace(/^\d+\. /,""))+"</li>").join("")+"</ol>" : "<p class='meta'>No notes yet.</p>";
+  $("wu").innerHTML = html;
+}
+function writeupText(){
+  const out = ["# "+X.D.label+": automatic write-up", "", "Built by code from MN01's data and log; not written by AI. The same data always gives the same text.", ""];
+  for(const b of X.D.writeup || []){
+    if(b.h) out.push("## "+b.h, ""); else if(b.p) out.push(b.p, ""); else if(b.ul) out.push(...b.ul.map(x=>"- "+x), "");
+    else if(b.table){ out.push("| "+b.table.head.join(" | ")+" |", "|"+"---|".repeat(b.table.head.length), ...b.table.rows.map(r=>"| "+r.join(" | ")+" |"), ""); } }
+  out.push(...wuNotes()); return out.join("\n");
+}
+$("wucopy").addEventListener("click", async () => { try{ await navigator.clipboard.writeText(writeupText()); $("wumsg").textContent = "Copied."; }catch(e){ $("wumsg").textContent = "Copying was refused by the browser."; } });
+
+// ---------- CSV ----------
+$("copycsv").addEventListener("click", async () => {
+  if(!X) return; const [a,b] = rangeNow(); let out;
+  if(winMode()){ const w = windows().find(w => Math.abs(w[0]-S.win) < 1); out = ["seconds_after_off,utc,od45,od90,od135"];
+    for(let i=lowerBound(X.D.od.t, w[0]); i<X.D.od.t.length && X.D.od.t[i] < w[1]; i++) out.push([(X.D.od.t[i]-w[0]).toFixed(1), utc(X.D.od.t[i]/3600,true), ...CH.map(c=>X.D.od[c][i]??"")].join(",")); }
+  else if(comparing()){ const m = S.cmp.m; out = ["experiment,hours_since_t0,"+(CH.includes(m)?"od"+m:m)];
+    for(const slug of cmpList()){ const E = EX[slug]; let t, v; if(CH.includes(m)){ const sr = series(E); if(S.cyc.on){t=sr.cyc.t; v=sr.cyc[m]} else {t=E.H.od; v=sr.raw[m]} } else if(m==="gr"){t=E.H.gr; v=E.D.gr.v} else {t=E.H.temp; v=E.D.temp.v}
+      for(let i=lowerBound(t,a); i<t.length && t[i]<=b; i++) if(v[i]!=null) out.push(['"'+E.D.label.replace(/"/g,'""')+'"', t[i].toFixed(5), v[i]].join(",")); } }
+  else { const sr = X.last; const ch = CH.filter(c=>S.ch[c]);
+    if(S.cyc.on){ out = ["hours,utc,readings_in_window,"+ch.map(c=>"od"+c+"_p"+S.cyc.p).join(",")];
+      for(let i=0;i<sr.cyc.t.length;i++){ const t = sr.cyc.t[i]; if(t<a||t>b) continue; out.push([t.toFixed(5), utc(t,true), sr.cyc.n[i], ...ch.map(c=>sr.cyc[c][i]??"")].join(",")); } }
+    else { out = ["hours,utc,"+ch.map(c=>"od"+c).join(",")];
+      for(let i=lowerBound(X.H.od,a); i<X.H.od.length && X.H.od[i]<=b; i++){ if(!sr.keepM[i]) continue; out.push([X.H.od[i].toFixed(5), utc(X.H.od[i],true), ...ch.map(c=>X.D.od[c][i]??"")].join(",")); } } }
+  try{ await navigator.clipboard.writeText(out.join("\n")); $("csvmsg").textContent = "Copied "+(out.length-1).toLocaleString("en-GB")+" rows. CC BY 4.0."; }
+  catch(e){ $("csvmsg").textContent = "Copying was refused by the browser."; }
+});
+
+// ---------- shared store: views, notes, stories ----------
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2,8);
+const vExp = v => (v.state && v.state.exp) || DEFAULT_EXP;
+const nExp = n => n.exp || DEFAULT_EXP;
+const ownerFirst = (x, y) => ((y.author===ownerId) - (x.author===ownerId)) || (y.updated||y.created||"").localeCompare(x.updated||x.created||"");
+function allViews(){ const out = []; for(const d of viewsDocs) for(const v of (d.data().items||[])) out.push({...v, author: d.id}); return out.sort(ownerFirst); }
+function allNotes(){ const out = []; for(const d of notesDocs) for(const n of (d.data().items||[])) out.push({...n, author: d.id}); return out; }
+function allStories(){ const out = []; for(const d of storyDocs) for(const s of (d.data().items||[])) out.push({...s, author: d.id}); return out.sort(ownerFirst); }
+function noteRange(n){ if(n.viewId){ const v = allViews().find(v=>v.id===n.viewId); if(v){ const s = v.state; return [s.x0 ?? 0, s.x1 ?? X.H.end]; } }
+  if(n.t0 != null) return [n.t0, n.t1]; return null; }
+function sortedNotes(){ if(!X) return [];
+  return allNotes().filter(n => nExp(n) === S.exp || (openView && n.viewId === openView.id)).map(n => ({...n, r: noteRange(n)}))
+    .sort((x,y)=>((x.r?x.r[0]:-1)-(y.r?y.r[0]:-1)) || (x.created||"").localeCompare(y.created||"")).map((n,i)=>({...n, num:i+1})); }
+function noteMarks(){ return sortedNotes().filter(n => n.r && nExp(n) === S.exp).map(n=>({t0:n.r[0], t1:n.r[1], num:n.num})); }
+function who(id){ return id===me ? "You" : (names[id] || (id && id===ownerId ? "The owner" : "Someone")); }
+async function resolveNames(ids){ if(!user) return; const need = [...new Set(ids)].filter(i=>i && !(i in names)); if(!need.length) return;
+  for(const i of need) names[i] = "";
+  try{ const ps = await user.profiles(need); for(const i of need) names[i] = (ps && ps[i] && ps[i].name) || ""; renderViews(); renderNotes(); renderStories(); curViewBox(); }catch(e){} }
+const dstr = iso => { if(!iso) return ""; const d = new Date(iso); return d.getUTCDate()+" "+MON[d.getUTCMonth()]+" "+d.getUTCFullYear()+", "+p2(d.getUTCHours())+":"+p2(d.getUTCMinutes())+" UTC"; };
+let writeOK = null;
+function canWrite(){ return !!(db && me) && writeOK !== false; }
+function expLabel(slug){ const e = IDX && IDX.experiments.find(e=>e.slug===slug); return e ? e.label : slug; }
+function viewWhat(v){ const s = v.state || {}; const base = expLabel(vExp(v)); const w = (s.cmp && s.cmp.on && s.cmp.with && s.cmp.with.length) ? " compared with " + s.cmp.with.map(expLabel).join(", ") : ""; return base + (s.mode==="win" ? ", one OFF window" : "") + w; }
+const ownerTag = id => id && id===ownerId ? " <span class='badge'>owner</span>" : "";
+function renderViews(){
+  const vs = allViews(); resolveNames(vs.map(v=>v.author));
+  $("vlist").innerHTML = vs.map(v => "<li><b>"+esc(v.name)+"</b>"+ownerTag(v.author)+(openView&&openView.id===v.id?" <span class='meta'>(open)</span>":"")+"<div class='meta'>"+esc(viewWhat(v))+"</div><div class='meta'>"+esc(who(v.author))+", "+esc(dstr(v.updated||v.created))+"</div><div class='row'><button type='button' data-open='"+esc(v.id)+"'>Open</button><button type='button' data-link='"+esc(v.id)+"'>Copy link</button>"+((v.author===me||isOwner)?"<button type='button' data-del='"+esc(v.id)+"' data-a='"+esc(v.author)+"'>Delete</button>":"")+"</div></li>").join("")
+    || "<li class='meta'>No saved views yet.</li>";
+}
+function renderNotes(){
+  if(!X) return; const ns = sortedNotes(); resolveNames(ns.map(n=>n.author)); const vs = allViews();
+  $("nlist").innerHTML = ns.map(n => { const v = n.viewId ? vs.find(v=>v.id===n.viewId) : null;
+    const where = v ? "View: "+v.name : (n.viewId ? "View (deleted)" : (n.t0!=null ? fmtH(n.t0)+" to "+fmtH(n.t1)+" h" + (nExp(n)===S.exp ? " ("+utc(n.t0)+" to "+utc(n.t1)+" UTC)" : " of "+expLabel(nExp(n))) : "Whole experiment"));
+    return "<li class='note'><div><span class='num'>"+n.num+"</span><span class='meta'>"+esc(who(n.author))+", "+esc(dstr(n.created))+(n.edited?" (edited)":"")+"</span></div><p>"+esc(n.text)+"</p><div class='meta'>"+esc(where)+"</div><div class='row'>"
+      + (n.r ? "<button type='button' data-show='"+esc(n.id)+"'>Show</button>" : "")
+      + ((n.author===me)?"<button type='button' data-edit='"+esc(n.id)+"'>Edit</button>":"")
+      + ((n.author===me||isOwner)?"<button type='button' data-ndel='"+esc(n.id)+"' data-a='"+esc(n.author)+"'>Delete</button>":"") + "</div></li>"; }).join("")
+    || "<li class='meta'>No notes on this experiment yet.</li>";
+  if(plots[0]) plots[0].redraw(false);
+  renderWriteup();
+}
+let dirty = false;
+function curViewBox(){
+  if(!openView){ $("curview").textContent = "Unsaved view."; $("vupdate").hidden = true; $("attview").disabled = true; if($("attview").checked) document.querySelector("input[name=att][value=range]").checked = true; return; }
+  $("curview").innerHTML = "Open: <b>"+esc(openView.name)+"</b> by "+esc(who(openView.author))+(dirty?" <span class='warn'>(changed since saved)</span>":"");
+  $("vupdate").hidden = !(openView.author===me && dirty && canWrite()); $("attview").disabled = false;
+}
+function cleanState(s){ const c = clone(s); if(c.x0!=null) c.x0 = +(+c.x0).toFixed(4); if(c.x1!=null) c.x1 = +(+c.x1).toFixed(4); c.cmp.with = [...c.cmp.with].filter(x=>x!==c.exp);
+  for(const k of Object.keys(c.bands)) if(!c.bands[k] || typeof c.bands[k] !== "object") delete c.bands[k]; return c; }
+function normState(st){ st = st || {}; const s = Object.assign(clone(DEF), clone(st)); for(const k of ["ch","set","spg","cyc","cmp","lines"]) s[k] = Object.assign({}, clone(DEF[k]), st[k]||{});
+  s.bands = Object.assign({}, clone(DEF.bands), clone(st.bands||{}));
+  if(st.ov){ if(st.ov.notes === false) s.lines.notes = false; if(st.ov.sp) s.bands.sparge = {on:true}; if(st.ov.el) s.bands["el-on"] = {on:true}; }
+  if(!s.exp) s.exp = DEFAULT_EXP; if(s.mode !== "win") s.mode = "time"; s.v = 3; return s; }
+function markDirty(){ if(openView){ dirty = JSON.stringify(cleanState(S)) !== JSON.stringify(cleanState(normState(openView.state))); } curViewBox(); }
+async function applyView(v, keepStory){
+  if(!keepStory) stopStory(false);
+  S = normState(v.state); openView = v; dirty = false;
+  if(!keepStory){ try{ if(location.hash !== "#"+v.id) history.replaceState(null, "", "#"+v.id); }catch(e){} }
+  try{ X = await getExp(S.exp); await Promise.all(S.cmp.with.map(getExp)); }catch(e){ $("status").textContent = "An experiment in this view could not be loaded."; }
+  showExp();
+}
+function myItems(coll){ const docs = coll==="views" ? viewsDocs : coll==="notes" ? notesDocs : storyDocs; const d = docs.find(d=>d.id===me); return d ? (d.data().items||[]).map(x=>clone(x)) : []; }
+async function writeItems(coll, items, author){ await db.collection(coll).doc(author || me).set({items}); }
+function fail(el, e){ const code = e && e.code; if(code==="invalid_argument"){ writeOK = false; $(el).textContent = "You can read this page but not save to it. Choose the name others see (below the story) first."; lockWrites(); }
+  else $(el).textContent = code==="quota_exceeded" ? "The store is full; ask Martin to tidy old views or notes." : "Not saved; please try again in a moment."; }
+function lockWrites(){ for(const id of ["vsave","vupdate","nadd","snew"]) $(id).disabled = !canWrite(); $("vname").disabled = $("ntext").disabled = !canWrite(); }
+async function saveView(name){ const items = myItems("views"); const now = new Date().toISOString();
+  const v = {id: "v"+uid(), name, state: cleanState(S), created: now, updated: now}; items.push(v); await writeItems("views", items); return {...v, author: me}; }
+$("vsave").addEventListener("click", async () => {
+  const name = $("vname").value.trim(); if(!name){ $("dbmsg").textContent = "Give the view a name first."; $("vname").focus(); return; }
+  if(!canWrite()) return; $("vsave").disabled = true;
+  try{ const v = await saveView(name); $("vname").value = ""; $("dbmsg").textContent = "Saved. Its link is under Copy link."; openView = v; dirty = false;
+    try{ history.replaceState(null, "", "#"+v.id); }catch(e){} renderViews(); curViewBox(); }catch(e){ fail("dbmsg", e); } finally{ $("vsave").disabled = !canWrite(); }
+});
+$("vupdate").addEventListener("click", async () => { if(!openView || openView.author!==me) return; const items = myItems("views"); const i = items.findIndex(x=>x.id===openView.id); if(i<0) return;
+  items[i].state = cleanState(S); items[i].updated = new Date().toISOString();
+  try{ await writeItems("views", items); openView = {...items[i], author: me}; dirty = false; curViewBox(); $("dbmsg").textContent = "View updated."; }catch(e){ fail("dbmsg", e); } });
+$("vlist").addEventListener("click", async e => { const b = e.target.closest("button"); if(!b) return; touch();
+  if(b.dataset.open){ const v = allViews().find(v=>v.id===b.dataset.open); if(v) applyView(v); }
+  if(b.dataset.link){ const link = ARTIFACT_URL + "#" + b.dataset.link;
+    try{ await navigator.clipboard.writeText(link); $("dbmsg").textContent = "Link copied: " + link; }catch(err){ $("dbmsg").textContent = "Link: " + link; } }
+  if(b.dataset.del){ const a = b.dataset.a; const d = viewsDocs.find(d=>d.id===a); if(!d) return;
+    if(b.dataset.sure !== "1"){ b.dataset.sure = "1"; b.textContent = "Delete: sure?"; return; }
+    const items = (d.data().items||[]).filter(x=>x.id!==b.dataset.del);
+    try{ await writeItems("views", items, a); if(openView && openView.id===b.dataset.del){ openView = null; curViewBox(); } }catch(err){ fail("dbmsg", err); } }
+});
+let nEditing = null;
+$("nadd").addEventListener("click", async () => {
+  const text = $("ntext").value.trim(); if(!text){ $("nmsg").textContent = "Write the note first."; return; } if(!canWrite()) return;
+  const now = new Date().toISOString();
+  if(nEditing){ const items = myItems("notes"); const i = items.findIndex(x=>x.id===nEditing); if(i>=0){ items[i].text = text; items[i].edited = now;
+      try{ await writeItems("notes", items); nEditing = null; $("ntext").value = ""; $("nadd").textContent = "Add note"; $("nmsg").textContent = "Note updated."; }catch(e){ fail("nmsg", e); } } return; }
+  const att = document.querySelector("input[name=att]:checked").value; const [a,b] = rangeNow();
+  const n = {id:"n"+uid(), exp: S.exp, text, created: now, viewId: att==="view" && openView ? openView.id : null, t0: att==="range" ? +a.toFixed(4) : null, t1: att==="range" ? +b.toFixed(4) : null};
+  const items = myItems("notes"); items.push(n); $("nadd").disabled = true;
+  try{ await writeItems("notes", items); $("ntext").value = ""; $("nmsg").textContent = "Note added."; }catch(e){ fail("nmsg", e); } finally{ $("nadd").disabled = !canWrite(); }
+});
+$("nlist").addEventListener("click", async e => { const b = e.target.closest("button"); if(!b) return; const ns = sortedNotes(); touch();
+  if(b.dataset.show){ const n = ns.find(n=>n.id===b.dataset.show); if(!n) return; const v = n.viewId && allViews().find(v=>v.id===n.viewId);
+    if(v) await applyView(v); else { if(nExp(n) !== S.exp) await openExp(nExp(n), true); S.mode = "time"; S.x0 = n.r[0]; S.x1 = n.r[1]; syncInputs(); build(); renderLog(); markDirty(); }
+    $("pod").scrollIntoView({behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block:"center"}); }
+  if(b.dataset.edit){ const n = ns.find(n=>n.id===b.dataset.edit); if(!n) return; nEditing = n.id; $("ntext").value = n.text; $("nadd").textContent = "Save changes"; $("ntext").focus(); }
+  if(b.dataset.ndel){ if(b.dataset.sure !== "1"){ b.dataset.sure = "1"; b.textContent = "Delete: sure?"; return; }
+    const a = b.dataset.a; const d = notesDocs.find(d=>d.id===a); if(!d) return; const items = (d.data().items||[]).filter(x=>x.id!==b.dataset.ndel);
+    try{ await writeItems("notes", items, a); }catch(err){ fail("nmsg", err); } }
+});
+
+// ---------- stories ----------
+const safeImg = s => typeof s === "string" && /^img\/[a-z0-9-]+\.(png|jpe?g|webp)$/.test(s);
+const safeLink = s => typeof s === "string" && /^https:\/\//.test(s);
+function renderStories(){
+  const ss = allStories(); resolveNames(ss.map(s=>s.author));
+  $("slist").innerHTML = ss.map(s => "<li><b>"+esc(s.title)+"</b>"+ownerTag(s.author)+(s.draft?" <span class='badge draft'>Draft</span>":"")+(story&&story.id===s.id?" <span class='meta'>(playing)</span>":"")
+    +"<div class='meta'>"+(s.steps||[]).length+((s.steps||[]).length===1?" step.":" steps.")+" "+esc(who(s.author))+", "+esc(dstr(s.updated||s.created))+"</div><div class='row'><button type='button' class='pri' data-play='"+esc(s.id)+"'>Play</button><button type='button' data-slink='"+esc(s.id)+"'>Copy link</button>"
+    +(s.author===me?"<button type='button' data-sedit='"+esc(s.id)+"'>Edit</button>":"")+((s.author===me||isOwner)?"<button type='button' data-sdel='"+esc(s.id)+"' data-a='"+esc(s.author)+"'>Delete</button>":"")+"</div></li>").join("")
+    || "<li class='meta'>No stories yet. A story is a sequence of saved views, each with a short paragraph.</li>";
+  renderPlayer();
+}
+function renderPlayer(){
+  if(!story){ $("player").hidden = true; return; }
+  const s = allStories().find(x=>x.id===story.id) || story; story = s; const st = (s.steps||[])[step]; if(!st){ $("player").hidden = true; return; }
+  const v = st.viewId && allViews().find(v=>v.id===st.viewId);
+  let html = "<div class='story'><div class='meta'>"+esc(s.title)+(s.draft?" <span class='badge draft'>Draft</span>":"")+"</div><h3>Step "+(step+1)+" of "+s.steps.length+(v?": "+esc(v.name):"")+"</h3>";
+  html += st.text ? st.text.split(/\n\n+/).map(p=>"<p>"+esc(p)+"</p>").join("") : "";
+  if(safeImg(st.image)){ const img = "<img src='/dsp/"+esc(st.image)+"' alt='"+esc(st.imageAlt||"Still image")+"' loading='lazy'>";
+    html += safeLink(st.link) ? "<a class='simg' href='"+esc(st.link)+"' target='_blank' rel='noopener'>"+img+"<span>"+esc(st.linkText||"Open")+"</span></a>" : "<div class='simg'>"+img+"</div>"; }
+  else if(safeLink(st.link)) html += "<p><a href='"+esc(st.link)+"' target='_blank' rel='noopener'>"+esc(st.linkText||st.link)+"</a></p>";
+  html += "<div class='row snav'><button type='button' id='sback'"+(step<=0?" disabled":"")+">Back</button><button type='button' class='pri' id='snext'"+(step>=s.steps.length-1?" disabled":"")+">Next</button>"+(step>=s.steps.length-1 && window.DSP_DECIDE && window.DSP_DECIDE.ready(s) ? "<button type='button' class='pri' id='sdecide'>Hypothesis, discussion and vote</button>" : "")+"<button type='button' id='sstop'>Close story</button></div></div>";
+  $("player").innerHTML = html; $("player").hidden = false;
+  $("sback").onclick = () => goStep(step-1); if($("sdecide")) $("sdecide").onclick = () => window.DSP_DECIDE.show(true); $("snext").onclick = () => goStep(step+1); $("sstop").onclick = () => { touch(); stopStory(true); };
+}
+async function playStory(s, i){ story = s; step = Math.max(0, Math.min(i||0, (s.steps||[]).length-1)); renderStories(); await showStep(); }
+async function showStep(){ const st = story && story.steps[step]; if(!st) return;
+  try{ history.replaceState(null, "", "#s"+story.id+"-"+(step+1)); }catch(e){}
+  const v = st.viewId && allViews().find(v=>v.id===st.viewId); if(v) await applyView(v, true); renderPlayer(); if(window.DSP_DECIDE) window.DSP_DECIDE.step(story, step); }
+function goStep(i){ touch(); if(!story) return; step = Math.max(0, Math.min(i, story.steps.length-1)); showStep();
+  if(matchMedia("(max-width:1100px)").matches) $("player").scrollIntoView({block:"start"}); }
+function stopStory(rerender){ story = null; step = 0; $("player").hidden = true; if(rerender) renderStories(); }
+addEventListener("keydown", e => { if(!story || /input|textarea|select/i.test(e.target.tagName)) return; if(e.key==="ArrowRight") goStep(step+1); if(e.key==="ArrowLeft") goStep(step-1); });
+$("slist").addEventListener("click", async e => { const b = e.target.closest("button"); if(!b) return; touch(); const ss = allStories();
+  if(b.dataset.play){ const s = ss.find(s=>s.id===b.dataset.play); if(s) playStory(s, 0); }
+  if(b.dataset.slink){ const link = ARTIFACT_URL + "#s" + b.dataset.slink + "-1"; try{ await navigator.clipboard.writeText(link); $("dbmsg").textContent = "Link copied: " + link; }catch(err){ $("dbmsg").textContent = "Link: " + link; } }
+  if(b.dataset.sedit){ const s = ss.find(s=>s.id===b.dataset.sedit); if(s) openEditor(clone(s)); }
+  if(b.dataset.sdel){ if(b.dataset.sure !== "1"){ b.dataset.sure = "1"; b.textContent = "Delete: sure?"; return; }
+    const a = b.dataset.a; const d = storyDocs.find(d=>d.id===a); if(!d) return; const items = (d.data().items||[]).filter(x=>x.id!==b.dataset.sdel);
+    try{ await writeItems("stories", items, a); if(story && story.id===b.dataset.sdel) stopStory(true); }catch(err){ fail("dbmsg", err); } }
+});
+$("snew").addEventListener("click", () => { touch(); if(!canWrite()) return; openEditor({id:"s"+uid(), title:"", draft:true, steps:[], isNew:true}); });
+function openEditor(s){ edStory = s; delete edStory.author; renderEditor(); $("editor").hidden = false; $("editor").scrollIntoView({block:"nearest"}); }
+function renderEditor(){
+  const s = edStory, vs = allViews();
+  const opts = sel => "<option value=''>(no view: keep the chart as it is)</option>" + vs.map(v => "<option value='"+esc(v.id)+"'"+(v.id===sel?" selected":"")+">"+esc(v.name)+" ("+esc(who(v.author))+")</option>").join("");
+  $("editor").innerHTML = "<div class='story ed'><label class='meta' for='ettl'>Story title</label><input type='text' id='ettl' maxlength='100' value='"+esc(s.title)+"'>"
+    + "<label class='tg' style='margin-top:6px'><input type='checkbox' id='edraft'"+(s.draft?" checked":"")+">Draft</label>"
+    + "<ol class='esteps'>" + s.steps.map((st,i) => "<li><select data-ev='"+i+"' aria-label='View for step "+(i+1)+"'>"+opts(st.viewId)+"</select><textarea data-et='"+i+"' maxlength='1500' aria-label='Text for step "+(i+1)+"'>"+esc(st.text||"")+"</textarea>"
+        + (safeImg(st.image)?"<div class='meta'>Picture: "+esc(st.image)+(safeLink(st.link)?", links to the model":"")+"</div>":"")
+        + "<div class='row'><button type='button' data-eu='"+i+"'"+(i===0?" disabled":"")+">Up</button><button type='button' data-ed='"+i+"'"+(i===s.steps.length-1?" disabled":"")+">Down</button><button type='button' data-er='"+i+"'>Remove</button></div></li>").join("") + "</ol>"
+    + "<div class='row'><button type='button' id='eadd'>Add the chart as it is now as a step</button></div>"
+    + "<div class='row'><button type='button' class='pri' id='esave'>Save story</button><button type='button' id='ecancel'>Cancel</button><span class='meta' id='emsg'></span></div></div>";
+  const ed = $("editor");
+  ed.querySelector("#ettl").oninput = e => { s.title = e.target.value; };
+  ed.querySelector("#edraft").onchange = e => { s.draft = e.target.checked; };
+  ed.querySelectorAll("[data-ev]").forEach(el => el.onchange = e => { s.steps[+e.target.dataset.ev].viewId = e.target.value || null; });
+  ed.querySelectorAll("[data-et]").forEach(el => el.oninput = e => { s.steps[+e.target.dataset.et].text = e.target.value; });
+  ed.querySelectorAll("[data-eu]").forEach(el => el.onclick = e => { const i = +e.target.dataset.eu; [s.steps[i-1], s.steps[i]] = [s.steps[i], s.steps[i-1]]; renderEditor(); });
+  ed.querySelectorAll("[data-ed]").forEach(el => el.onclick = e => { const i = +e.target.dataset.ed; [s.steps[i+1], s.steps[i]] = [s.steps[i], s.steps[i+1]]; renderEditor(); });
+  ed.querySelectorAll("[data-er]").forEach(el => el.onclick = e => { s.steps.splice(+e.target.dataset.er, 1); renderEditor(); });
+  ed.querySelector("#eadd").onclick = async () => { const nm = (s.title || "Story") + ": step " + (s.steps.length+1);
+    try{ const v = await saveView(nm); s.steps.push({id:"p"+uid(), viewId: v.id, text:""}); renderEditor(); ed.querySelector("#emsg").textContent = "Step added; its chart was saved as the view “"+nm+"”."; }catch(e){ fail("dbmsg", e); } };
+  ed.querySelector("#ecancel").onclick = () => { edStory = null; $("editor").hidden = true; };
+  ed.querySelector("#esave").onclick = async () => { if(!s.title.trim()){ ed.querySelector("#emsg").textContent = "Give the story a title."; return; }
+    const items = myItems("stories"); const now = new Date().toISOString(); const clean = {id:s.id, title:s.title.trim(), draft:!!s.draft, steps:s.steps.map(st => clone(st)), created: s.created || now, updated: now};
+    const i = items.findIndex(x=>x.id===s.id); if(i>=0) items[i] = clean; else items.push(clean);
+    try{ await writeItems("stories", items); edStory = null; $("editor").hidden = true; $("dbmsg").textContent = "Story saved."; }catch(e){ fail("dbmsg", e); } };
+}
+
+// ---------- routing and start ----------
+let viewsLoaded = false, storiesLoaded = false, autoPlayed = false;
+function route(){ if(!IDX) return; const h = location.hash.slice(1);
+  let m;
+  if((m = h.match(/^(s[a-z0-9]+)-(\d+)$/))){ const s = allStories().find(s=>s.id===m[1]); if(s && viewsLoaded){ if(!story || story.id!==s.id || step !== +m[2]-1) playStory(s, +m[2]-1); } return; }
+  if(/^v[a-z0-9]+$/.test(h)){ const v = allViews().find(v=>v.id===h);
+    if(v){ if(!openView || openView.id!==v.id) applyView(v); } else if(viewsLoaded) $("dbmsg").textContent = "The view in this link was not found; it may have been deleted."; return; }
+  if(/^e-[a-z0-9-]+$/.test(h)){ const s = h.slice(2); if(!X || X.slug !== s) openExp(s, true); } }
+addEventListener("hashchange", route);
+function maybeAutoplay(){
+  if(autoPlayed || !viewsLoaded || !storiesLoaded || !X) return; autoPlayed = true;
+  const h = location.hash.slice(1); if(h || touched){ route(); return; }
+  const s = allStories().find(s => s.author === ownerId && (s.steps||[]).length && (!s.exp || s.exp === DEFAULT_EXP)); if(s) playStory(s, 0);
+}
+async function connect(){
+  if(!window.claude || !window.claude.use){ $("dbmsg").textContent = "Saved views, stories and notes could not be reached."; lockWrites(); return; }
+  const t = setTimeout(()=>{ $("dbmsg").textContent = "Saved views, stories and notes cannot be reached yet."; }, 10000);
+  try{ [db, user] = await Promise.all([claude.use("db"), claude.use("user")]); }catch(e){}
+  if(!db){ clearTimeout(t); $("dbmsg").textContent = "Saved views, stories and notes need you to be signed in."; lockWrites(); return; }
+  if(user){ try{ me = await user.id(); }catch(e){} try{ isOwner = !!(await user.isOwner()); }catch(e){} try{ if(await user.can("data.write") === false) writeOK = false; }catch(e){} }
+  lockWrites();
+  db.doc("meta/owner").onSnapshot(s => { ownerId = s.exists ? String((s.data()||{}).id||"") : null; renderViews(); renderStories(); maybeAutoplay(); }, () => {});
+  db.collection("views").onSnapshot(s => { viewsDocs = s.docs; if(!s.metadata.fromCache){ viewsLoaded = true; clearTimeout(t); $("dbmsg").textContent = canWrite() ? "" : "You can play stories, open saved views and read notes. To save your own, choose the name others see, under the story."; }
+    renderViews(); renderNotes(); renderStories(); if(autoPlayed) route(); else maybeAutoplay(); if(openView){ const v = allViews().find(v=>v.id===openView.id); if(v){ openView = v; markDirty(); } } },
+    e => { clearTimeout(t); $("dbmsg").textContent = "Saved views could not be loaded ("+e.code+")."; });
+  db.collection("stories").onSnapshot(s => { storyDocs = s.docs; if(!s.metadata.fromCache) storiesLoaded = true; renderStories(); maybeAutoplay(); }, e => { storiesLoaded = true; maybeAutoplay(); });
+  db.collection("notes").onSnapshot(s => { notesDocs = s.docs; renderNotes(); }, e => { $("nmsg").textContent = "Notes could not be loaded ("+e.code+")."; });
+}
+(async () => {
+  try{
+    IDX = await fetchJSON(window.DSP_DATA + "index.json");
+    const h = location.hash.slice(1); const want = /^e-[a-z0-9-]+$/.test(h) ? h.slice(2) : DEFAULT_EXP;
+    renderExps(); await openExp(IDX.experiments.some(e=>e.slug===want) ? want : DEFAULT_EXP, false); maybeAutoplay(); if(autoPlayed) route();
+  }catch(e){ $("status").textContent = "The data could not be loaded. Reload the page to try again."; console.error(e); }
+})();
+connect();
+}
+</script>
+</body>
+</html>

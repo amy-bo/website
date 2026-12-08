@@ -1,10 +1,13 @@
 // Pages applies public/_headers to static files only, so every Function response gets its security headers here.
 // Headers a handler (or a deeper middleware) already set win: link pages send their own CSP (frame-ancestors 'self',
 // for the editor's preview).
+// amybo.org/DSP/<EXPERIMENT>/<Name> (any case; amy.bo/DSP/... redirects here) is answered first: src/dsp/server.ts.
+import { dspPage } from '../src/dsp/server';
+
 type Ctx = EventContext<unknown, string, Record<string, unknown>>;
 
 export const onRequest = async (ctx: Ctx) => {
-	const res = await ctx.next();
+	const res = (/^\/dsp(\/|$)/i.test(new URL(ctx.request.url).pathname) && (await dspPage(ctx as never))) || (await ctx.next());
 	const path = new URL(ctx.request.url).pathname;
 	const admin = path.startsWith('/admin/');
 	const quiet = admin || path.startsWith('/api/');
