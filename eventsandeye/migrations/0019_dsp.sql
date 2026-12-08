@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS dsp_docs (
 
 -- dsp_polls: the question at the end of a story. options: JSON list of {key, label}. forum_topic_id: the
 -- forum.amybo.org thread shown above the vote (NULL: none linked yet). status: open or closed (closed by the admin).
+-- kind: pick (one answer each) or rank (each voter puts the options in order; results are Borda points). A story
+-- owner has at most one of each kind per experiment.
 CREATE TABLE IF NOT EXISTS dsp_polls (
 	id TEXT PRIMARY KEY,
 	exp TEXT NOT NULL,
@@ -48,7 +50,8 @@ CREATE TABLE IF NOT EXISTS dsp_polls (
 	status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
 	created_at TEXT NOT NULL,
 	closed_at TEXT,
-	UNIQUE (exp, owner_id)
+	kind TEXT NOT NULL DEFAULT 'pick' CHECK (kind IN ('pick', 'rank')),
+	UNIQUE (exp, owner_id, kind)
 );
 
 -- dsp_suggestions: "Other" answers. A short title (60 characters at most) and optional text; others can vote for them.
@@ -63,7 +66,8 @@ CREATE TABLE IF NOT EXISTS dsp_suggestions (
 	UNIQUE (poll_id, title_key)
 );
 
--- dsp_votes: one vote per person per poll, changeable. choice: 'o:<option key>' or 's:<suggestion id>'. role: owner or
+-- dsp_votes: one vote per person per poll, changeable. choice: 'o:<option key>' or 's:<suggestion id>'; for a rank
+-- poll, the voter's order of those, best first, comma-separated. role: owner or
 -- viewer, decided when the vote was cast or last changed (so results survive the course's sign-ups being deleted).
 CREATE TABLE IF NOT EXISTS dsp_votes (
 	poll_id TEXT NOT NULL,

@@ -125,3 +125,69 @@ test('outside local development the dev cookie is ignored', async () => {
 	const request = new Request('https://amybo.org/api/dsp/me', { headers: { cookie: 'dsp_dev_email=hello@amybo.org' } });
 	assert.equal((await server.dspApi({ env, request, data: {} })).status, 401);
 });
+
+test('ranking polls: orders checked, Other added in place, Borda points split by role', async () => {
+	const env = setup();
+	env.DB.raw.exec(`INSERT INTO dsp_polls (id, exp, owner_id, question, hypothesis, options, created_at, kind) VALUES ('prank', 'glas26dec', 'umartin', 'Why no growth?', 'h', '[{"key":"floc","label":"Floc"},{"key":"ph","label":"pH"},{"key":"ros","label":"ROS"}]', 'x', 'rank')`);
+	const rank = (who) => call(env, who, 'poll?exp=glas26dec&owner=Martin&kind=rank');
+	assert.equal((await rank('ada@student.test')).data.poll.kind, 'rank');
+	assert.equal((await poll(env, 'ada@student.test')).data.poll.kind, 'pick', 'the pick poll is still the default');
+	const id = 'prank';
+	assert.equal((await call(env, 'ada@student.test', 'vote', { poll: id, ranking: ['o:ph', 'o:ph'] })).status, 400);
+	assert.equal((await call(env, 'ada@student.test', 'vote', { poll: id, ranking: ['o:nope'] })).status, 400);
+	assert.equal((await call(env, 'ada@student.test', 'vote', { poll: id, ranking: [] })).status, 400);
+	const a = await call(env, 'ada@student.test', 'vote', { poll: id, ranking: ['o:ph', 'o:floc'], other: { title: 'Too little light' }, otherAt: 1 });
+	assert.equal(a.status, 200);
+	const sid = a.data.poll.suggestions[0].id;
+	assert.deepEqual(a.data.poll.myChoice, ['o:ph', `s:${sid}`, 'o:floc']);
+	await call(env, 'carol@labcrafter.test', 'name', { name: 'Carol' });
+	assert.equal((await call(env, 'carol@labcrafter.test', 'vote', { poll: id, ranking: ['o:floc', 'o:ros', 'o:ph', `s:${sid}`] })).status, 200);
+	const r = (await rank('ada@student.test')).data.poll.results;
+	assert.deepEqual(r.owner['o:ph'], { points: 3, first: 1, ranked: 1 });
+	assert.deepEqual(r.viewer['o:floc'], { points: 4, first: 1, ranked: 1 });
+	assert.deepEqual([r.total.owner, r.total.viewer], [1, 1]);
+	// Removing a suggestion takes it out of every order.
+	await call(env, 'hello@amybo.org', 'poll', { poll: id, removeSuggestion: sid });
+	assert.deepEqual((await rank('ada@student.test')).data.poll.myChoice, ['o:ph', 'o:floc']);
+	assert.deepEqual(core.splitRanking('o:a,s:b,bad,o:c'), ['o:a', 's:b', 'o:c']);
+});
+
+test('write-ups: one document per author, only the author may save it', async () => {
+	const env = setup();
+	const me = (await call(env, 'ada@student.test', 'me')).data;
+	const doc = { items: [{ id: 'w1', exp: 'glas26dec', title: 'Mine', sections: [], details: {} }] };
+	assert.equal((await call(env, 'ada@student.test', `docs/writeups/${me.id}`, doc, 'PUT')).status, 200);
+	assert.equal((await call(env, 'ada@student.test', 'docs/writeups/umartin', doc, 'PUT')).status, 403);
+	const all = (await call(env, 'carol@labcrafter.test', 'docs/writeups')).data.docs;
+	assert.equal(all.find((d) => d.id === me.id).data.items[0].title, 'Mine');
+	const big = { items: [{ id: 'w1', body: 'x'.repeat(300000) }] };
+	assert.equal((await call(env, 'ada@student.test', `docs/writeups/${me.id}`, big, 'PUT')).status, 413);
+});
+
+test('media: allowed names only, whole files and byte ranges', async () => {
+	const bytes = new TextEncoder().encode('0123456789');
+	const store = { 'dsp/media/clip.mp4': bytes };
+	const DSP_DATA = {
+		async head(k) { return store[k] ? { size: store[k].length } : null; },
+		async get(k, o) { const b = store[k]; if (!b) return null; const s = o?.range ? b.slice(o.range.offset, o.range.offset + o.range.length) : b; return { body: s, httpEtag: '"e"' }; },
+	};
+	const env = setup({ DSP_DATA });
+	const get = async (path, range) => {
+		const headers = { cookie: 'dsp_dev_email=carol@labcrafter.test' };
+		if (range) headers.range = range;
+		return server.dspApi({ env, request: new Request(`${BASE}/api/dsp/${path}`, { headers }), data: {} });
+	};
+	const whole = await get('media/clip.mp4');
+	assert.equal(whole.status, 200);
+	assert.equal(whole.headers.get('content-type'), 'video/mp4');
+	assert.equal(await whole.text(), '0123456789');
+	const part = await get('media/clip.mp4', 'bytes=2-5');
+	assert.equal(part.status, 206);
+	assert.equal(part.headers.get('content-range'), 'bytes 2-5/10');
+	assert.equal(await part.text(), '2345');
+	assert.equal((await get('media/clip.mp4', 'bytes=-3')).headers.get('content-range'), 'bytes 7-9/10');
+	assert.equal((await get('media/clip.mp4', 'bytes=20-')).status, 416);
+	assert.equal((await get('media/../secret.mp4')).status, 404);
+	assert.equal((await get('media/run.exe')).status, 404);
+	assert.equal((await get('media/missing.png')).status, 404);
+});

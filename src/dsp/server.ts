@@ -11,6 +11,7 @@
 import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
 import {
 	checkDoc, checkName, checkSuggestion, cleanSlug, type Coll, COLLS, DspError, nameKey, parseOptions, parseTopic, type Role, tally, topicId,
+	checkRanking, rankTally, splitRanking,
 } from './core';
 
 export interface DspEnv {
@@ -174,7 +175,7 @@ async function names(env: DspEnv, ids: string[]): Promise<Record<string, string>
 
 // ---------- the poll ----------
 
-interface PollRow { id: string; exp: string; owner_id: string; question: string; hypothesis: string; options: string; forum_topic_id: number | null; status: 'open' | 'closed'; closed_at: string | null }
+interface PollRow { id: string; exp: string; owner_id: string; question: string; hypothesis: string; options: string; forum_topic_id: number | null; status: 'open' | 'closed'; closed_at: string | null; kind?: 'pick' | 'rank' }
 
 async function pollView(env: DspEnv, poll: PollRow, me: Me, exp: ExpRow) {
 	const votes = await env.DB.prepare('SELECT person_id, choice, role FROM dsp_votes WHERE poll_id = ?').bind(poll.id).all<{ person_id: string; choice: string; role: Role }>();
@@ -186,6 +187,7 @@ async function pollView(env: DspEnv, poll: PollRow, me: Me, exp: ExpRow) {
 	const who = await names(env, sugg.results.map((s) => s.author_id));
 	return {
 		id: poll.id,
+		kind: poll.kind === 'rank' ? 'rank' : 'pick',
 		exp: exp.slug,
 		expLabel: exp.label,
 		question: poll.question,
@@ -195,10 +197,10 @@ async function pollView(env: DspEnv, poll: PollRow, me: Me, exp: ExpRow) {
 		forumTopic: poll.forum_topic_id,
 		options: parseOptions(poll.options),
 		suggestions: sugg.results.map((s) => ({ id: s.id, title: s.title, text: s.body, by: who[s.author_id] || 'Someone', at: s.created_at, mine: s.author_id === me.id })),
-		myChoice: mine?.choice ?? null,
+		myChoice: mine ? (poll.kind === 'rank' ? splitRanking(mine.choice) : mine.choice) : null,
 		myRole: roleIn(me, exp),
 		canManage,
-		results: showResults ? tally(votes.results) : null,
+		results: showResults ? (poll.kind === 'rank' ? rankTally(votes.results) : tally(votes.results)) : null,
 		voters: votes.results.length,
 	};
 }
@@ -361,7 +363,8 @@ export async function dspApi(ctx: Ctx): Promise<Response> {
 		if (m === 'GET' && path === 'poll') {
 			const exp = await getExp(env, q.get('exp'));
 			const owner = await storyOwner(env, exp, q.get('owner'));
-			const poll = await env.DB.prepare('SELECT * FROM dsp_polls WHERE exp = ? AND owner_id = ?').bind(exp.slug, owner).first<PollRow>();
+			const kind = q.get('kind') === 'rank' ? 'rank' : 'pick';
+			const poll = await env.DB.prepare('SELECT * FROM dsp_polls WHERE exp = ? AND owner_id = ? AND kind = ?').bind(exp.slug, owner, kind).first<PollRow>();
 			return json({ poll: poll ? await pollView(env, poll, me, exp) : null });
 		}
 
@@ -372,18 +375,31 @@ export async function dspApi(ctx: Ctx): Promise<Response> {
 			if (poll.status !== 'open') throw new DspError('This vote is closed.', 409, 'closed');
 			needName(me);
 			let choice: string;
-			if (b.other && typeof b.other === 'object') {
-				const s = checkSuggestion(b.other as { title?: unknown; text?: unknown });
+			const suggest = async (other: { title?: unknown; text?: unknown }) => {
+				const s = checkSuggestion(other);
 				const same = await env.DB.prepare('SELECT id FROM dsp_suggestions WHERE poll_id = ? AND title_key = ?').bind(poll.id, s.key).first<{ id: string }>();
-				if (same) choice = `s:${same.id}`;
-				else {
-					const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM dsp_suggestions WHERE poll_id = ? AND author_id = ?').bind(poll.id, me.id).first<number>('n');
-					if ((count ?? 0) >= 3) throw new DspError('You have made three suggestions already; vote for one of them.', 429);
-					const id = newId('s');
-					await env.DB.prepare('INSERT INTO dsp_suggestions (id, poll_id, author_id, title, title_key, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-						.bind(id, poll.id, me.id, s.title, s.key, s.body, nowIso()).run();
-					choice = `s:${id}`;
+				if (same) return `s:${same.id}`;
+				const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM dsp_suggestions WHERE poll_id = ? AND author_id = ?').bind(poll.id, me.id).first<number>('n');
+				if ((count ?? 0) >= 3) throw new DspError('You have made three suggestions already; vote for one of them.', 429);
+				const id = newId('s');
+				await env.DB.prepare('INSERT INTO dsp_suggestions (id, poll_id, author_id, title, title_key, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+					.bind(id, poll.id, me.id, s.title, s.key, s.body, nowIso()).run();
+				return `s:${id}`;
+			};
+			if (poll.kind === 'rank') {
+				// A ranking: b.ranking is the voter's order, best first. An Other ({title, text}) is added to the list and
+				// put at b.otherAt (default: the end).
+				const list = Array.isArray(b.ranking) ? b.ranking.map(String) : [];
+				if (b.other && typeof b.other === 'object') {
+					const s = await suggest(b.other as { title?: unknown; text?: unknown });
+					if (!list.includes(s)) list.splice(Math.max(0, Math.min(list.length, Number(b.otherAt ?? list.length) | 0)), 0, s);
 				}
+				const keys = new Set(parseOptions(poll.options).map((o) => `o:${o.key}`));
+				const sids = (await env.DB.prepare('SELECT id FROM dsp_suggestions WHERE poll_id = ?').bind(poll.id).all<{ id: string }>()).results;
+				for (const s of sids) keys.add(`s:${s.id}`);
+				choice = checkRanking(list, (c) => keys.has(c)).join(',');
+			} else if (b.other && typeof b.other === 'object') {
+				choice = await suggest(b.other as { title?: unknown; text?: unknown });
 			} else {
 				choice = String(b.choice ?? '');
 				const ok = choice.startsWith('o:')
@@ -405,10 +421,23 @@ export async function dspApi(ctx: Ctx): Promise<Response> {
 			}
 			if ('forumTopic' in b) await env.DB.prepare('UPDATE dsp_polls SET forum_topic_id = ? WHERE id = ?').bind(topicId(b.forumTopic), poll.id).run();
 			if (typeof b.removeSuggestion === 'string') {
-				await env.DB.batch([
-					env.DB.prepare('DELETE FROM dsp_votes WHERE poll_id = ? AND choice = ?').bind(poll.id, `s:${b.removeSuggestion}`),
-					env.DB.prepare('DELETE FROM dsp_suggestions WHERE poll_id = ? AND id = ?').bind(poll.id, b.removeSuggestion),
-				]);
+				const item = `s:${b.removeSuggestion}`;
+				if (poll.kind === 'rank') {
+					// Take the suggestion out of every order that has it; an order left empty is deleted.
+					const rows = (await env.DB.prepare('SELECT person_id, choice FROM dsp_votes WHERE poll_id = ?').bind(poll.id).all<{ person_id: string; choice: string }>()).results;
+					const ops = rows.filter((r) => splitRanking(r.choice).includes(item)).map((r) => {
+						const rest = splitRanking(r.choice).filter((c) => c !== item);
+						return rest.length
+							? env.DB.prepare('UPDATE dsp_votes SET choice = ? WHERE poll_id = ? AND person_id = ?').bind(rest.join(','), poll.id, r.person_id)
+							: env.DB.prepare('DELETE FROM dsp_votes WHERE poll_id = ? AND person_id = ?').bind(poll.id, r.person_id);
+					});
+					await env.DB.batch([...ops, env.DB.prepare('DELETE FROM dsp_suggestions WHERE poll_id = ? AND id = ?').bind(poll.id, b.removeSuggestion)]);
+				} else {
+					await env.DB.batch([
+						env.DB.prepare('DELETE FROM dsp_votes WHERE poll_id = ? AND choice = ?').bind(poll.id, item),
+						env.DB.prepare('DELETE FROM dsp_suggestions WHERE poll_id = ? AND id = ?').bind(poll.id, b.removeSuggestion),
+					]);
+				}
 			}
 			return json({ poll: await pollView(env, await getPoll(env, poll.id), me, await getExp(env, poll.exp)) });
 		}

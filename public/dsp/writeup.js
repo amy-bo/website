@@ -14,11 +14,13 @@
 	// Everything is escaped first; only these forms make markup: **bold**, *italic*, `code`, [text](target) with target
 	// detail:<slug>, data:<hash>, media:<file>, https://…; blocks: ## heading, - list, | table |, ``` code ```, > question,
 	// ![alt](media:<file> "caption"), {{chart <viewId> "caption"}}, {{video <file> "caption"}}, {{frames a.jpg b.jpg "caption"}}.
+	// {{rank}} on a line of its own: the owner's ranking (rank.js), if they have one.
 	const media = (f) => '/api/dsp/media/' + encodeURIComponent(f);
 	function href(t) {
 		if (t.startsWith('detail:')) return base() + '/' + t.slice(7).replace(/[^a-z0-9-]/g, '');
 		if (t.startsWith('data:')) return '/dsp/#' + t.slice(5).replace(/[^a-z0-9-]/gi, '');
 		if (t.startsWith('media:')) return media(t.slice(6));
+		if (/^#[a-z0-9-]{1,40}$/i.test(t)) return t;
 		if (/^https:\/\/[^\s"'<>]+$/.test(t)) return t;
 		return null;
 	}
@@ -47,6 +49,7 @@
 			if (/^> /.test(l)) { flush(); const buf = []; while (i < lines.length && /^> /.test(lines[i])) buf.push(lines[i++].slice(2)); out.push('<div class="q">' + inline(buf.join(' ')) + '</div>'); continue; }
 			if (/^\|/.test(l)) { flush(); const rows = []; while (i < lines.length && /^\|/.test(lines[i])) rows.push(lines[i++]); out.push(table(rows)); continue; }
 			if ((m = /^!\[([^\]]*)\]\(media:([a-z0-9._-]+)(?: "([^"]*)")?\)$/.exec(l))) { flush(); out.push('<figure><a href="' + media(m[2]) + '" target="_blank" rel="noopener"><img src="' + media(m[2]) + '" alt="' + esc(m[1]) + '" loading="lazy"></a>' + (m[3] ? '<figcaption>' + inline(m[3]) + '</figcaption>' : '') + '</figure>'); i++; continue; }
+			if (/^\{\{rank\}\}$/.test(l.trim())) { flush(); out.push('<div class="rankbox" data-rank hidden></div>'); i++; continue; }
 			if ((m = /^\{\{(chart|video|frames) ([^"}]+?)(?: "([^"]*)")?\}\}$/.exec(l))) { flush(); out.push(block(m[1], m[2].trim().split(/\s+/), m[3] || '')); i++; continue; }
 			para.push(l.trim()); i++;
 		}
@@ -92,7 +95,7 @@
 		}
 		let h = '<h1>' + esc(wu.title) + '</h1>' + by + (wu.abstract ? '<div class="abstract">' + md(wu.abstract) + '</div>' : '');
 		for (const s of wu.sections || []) {
-			h += '<section class="' + (s.kind === 'cycle' ? 'cycle' : 'text') + '"><h2>' + inline(s.title || '') + '</h2>';
+			h += '<section' + (/^[a-z0-9-]{1,40}$/i.test(s.id || '') ? ' id="' + s.id + '"' : '') + ' class="' + (s.kind === 'cycle' ? 'cycle' : 'text') + '"><h2>' + inline(s.title || '') + '</h2>';
 			if (s.kind === 'cycle') {
 				h += '<dl>' + [['h', 'Hypothesis'], ['t', 'Test'], ['r', 'Result'], ['c', 'Conclusion']].filter(([k]) => s[k]).map(([k, label]) => '<dt>' + label + '</dt><dd>' + md(s[k]) + (k === 'r' && s.fig ? md(s.fig) : '') + '</dd>').join('') + '</dl>';
 				if (!s.r && s.fig) h += md(s.fig);
@@ -101,6 +104,7 @@
 		}
 		h += '<p class="more" style="margin-top:32px">Every reading, the full experiment log and the automatic write-up: <a href="/dsp/#e-' + esc(R.exp) + '">Show all data</a>.' + (wu.details && Object.keys(wu.details).length ? ' Detail pages: ' + Object.entries(wu.details).map(([k, d]) => '<a href="' + base() + '/' + esc(k) + '">' + esc(d.title) + '</a>').join(', ') + '.' : '') + '</p>';
 		main.innerHTML = h;
+		if (window.DSP_RANK) window.DSP_RANK.mount(main.querySelector('[data-rank]'));
 	}
 
 	// ---------- customising ----------

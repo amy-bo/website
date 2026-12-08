@@ -78,6 +78,43 @@ export function tally(votes: VoteRow[]): Tally {
 	return t;
 }
 
+/** A ranking vote is stored in the same choice column as its items in order, comma-separated: 'o:a,s:b,o:c'. */
+export const MAX_RANKED = 30;
+export function splitRanking(choice: string): string[] {
+	return String(choice ?? '').split(',').filter((c) => /^[os]:[a-z0-9-]+$/i.test(c));
+}
+
+/** Checks a ranking: a list of distinct 'o:key' or 's:id' items, best first, each one the caller says exists. */
+export function checkRanking(list: unknown, exists: (item: string) => boolean): string[] {
+	if (!Array.isArray(list) || !list.length) throw new DspError('Put at least one reason in your order.');
+	if (list.length > MAX_RANKED) throw new DspError('Too many items in that order.');
+	const out = list.map(String);
+	if (new Set(out).size !== out.length) throw new DspError('Each reason can only appear once in your order.');
+	for (const c of out) if (!/^[os]:[a-z0-9-]+$/i.test(c) || !exists(c)) throw new DspError('That order includes a reason that is not on the list.');
+	return out;
+}
+
+export type RankTally = Record<Role, Record<string, { points: number; first: number; ranked: number }>> & { total: Record<Role, number> };
+
+/** Borda points per item, split by owners and viewers: in a voter's order of n items, the first gets n points,
+ * the last 1, unranked items 0. Also how many put each item first, and how many ranked it at all. */
+export function rankTally(votes: VoteRow[]): RankTally {
+	const t: RankTally = { owner: {}, viewer: {}, total: { owner: 0, viewer: 0 } };
+	for (const v of votes) {
+		const r: Role = v.role === 'owner' ? 'owner' : 'viewer';
+		const list = splitRanking(v.choice);
+		if (!list.length) continue;
+		list.forEach((c, i) => {
+			const e = (t[r][c] ??= { points: 0, first: 0, ranked: 0 });
+			e.points += list.length - i;
+			e.ranked++;
+			if (i === 0) e.first++;
+		});
+		t.total[r]++;
+	}
+	return t;
+}
+
 /** The stored items of one author's document: an object with an items list, size-checked. */
 export function checkDoc(body: unknown): string {
 	if (!body || typeof body !== 'object' || Array.isArray(body) || !Array.isArray((body as { items?: unknown }).items)) throw new DspError('Expected {items: [...]}.');
