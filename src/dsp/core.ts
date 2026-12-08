@@ -1,0 +1,146 @@
+// DSP story pages (amybo.org/DSP/<EXPERIMENT>/<Name>): pure helpers, no database. See src/dsp/server.ts.
+
+export class DspError extends Error {
+	status: number;
+	code: string;
+	constructor(message: string, status = 400, code = 'bad_request') {
+		super(message);
+		this.status = status;
+		this.code = code;
+	}
+}
+
+export type Role = 'owner' | 'viewer';
+export const COLLS = ['views', 'notes', 'stories'] as const;
+export type Coll = (typeof COLLS)[number];
+
+/** Most saved documents are a few kB; a person's whole set of views, notes or stories must stay under this. */
+export const MAX_DOC_BYTES = 200_000;
+export const MAX_TITLE = 60;
+export const MAX_BODY = 600;
+
+/** "GLAS26DEC", "glas26dec" → "glas26dec". Experiment slugs as in the page's data files. */
+export function cleanSlug(v: unknown): string {
+	const s = String(v ?? '').trim().toLowerCase();
+	if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(s)) throw new DspError('Unknown experiment.', 404, 'not_found');
+	return s;
+}
+
+/** The name in the link: letters, digits, spaces, hyphens, underscores; compared in lower case. */
+export function nameKey(v: unknown): string {
+	return String(v ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/** A public name, as Remote's (2 to 24 characters: letters, digits, spaces, hyphens, underscores). */
+export function checkName(v: unknown): { name: string; key: string } {
+	const name = String(v ?? '').trim().replace(/\s+/g, ' ');
+	if (!/^[\p{L}\p{N} _-]{2,24}$/u.test(name)) throw new DspError('Choose a name of 2 to 24 letters, digits, spaces, hyphens or underscores.', 400, 'bad_name');
+	return { name, key: name.toLowerCase() };
+}
+
+/** One line of text: control characters out, spaces collapsed, cut to max. */
+export function cleanLine(v: unknown, max: number): string {
+	return String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+export function cleanText(v: unknown, max: number): string {
+	return String(v ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, max);
+}
+
+export function checkSuggestion(input: { title?: unknown; text?: unknown }): { title: string; key: string; body: string | null } {
+	const raw = String(input.title ?? '').trim();
+	if ([...raw].length > MAX_TITLE) throw new DspError(`Keep the title to ${MAX_TITLE} characters; put the detail in the text.`, 400, 'title_long');
+	const title = cleanLine(raw, MAX_TITLE);
+	if (title.length < 3) throw new DspError('Give your suggestion a short title (3 to 60 characters).', 400, 'title_short');
+	const body = cleanText(input.text, MAX_BODY);
+	return { title, key: title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim(), body: body || null };
+}
+
+export interface PollOption { key: string; label: string }
+export function parseOptions(json: string): PollOption[] {
+	try {
+		const v = JSON.parse(json);
+		if (Array.isArray(v)) return v.filter((o) => o && typeof o.key === 'string' && typeof o.label === 'string');
+	} catch {}
+	return [];
+}
+
+export interface VoteRow { choice: string; role: Role }
+export type Tally = Record<Role, Record<string, number>> & { total: Record<Role, number> };
+
+/** Counts per choice, split by owners and viewers. */
+export function tally(votes: VoteRow[]): Tally {
+	const t: Tally = { owner: {}, viewer: {}, total: { owner: 0, viewer: 0 } };
+	for (const v of votes) {
+		const r: Role = v.role === 'owner' ? 'owner' : 'viewer';
+		t[r][v.choice] = (t[r][v.choice] ?? 0) + 1;
+		t.total[r]++;
+	}
+	return t;
+}
+
+/** The stored items of one author's document: an object with an items list, size-checked. */
+export function checkDoc(body: unknown): string {
+	if (!body || typeof body !== 'object' || Array.isArray(body) || !Array.isArray((body as { items?: unknown }).items)) throw new DspError('Expected {items: [...]}.');
+	const s = JSON.stringify({ items: (body as { items: unknown[] }).items });
+	if (new TextEncoder().encode(s).length > MAX_DOC_BYTES) throw new DspError('Too much saved: delete some old views, notes or stories first.', 413, 'quota_exceeded');
+	return s;
+}
+
+/** Plain text from a Discourse post's cooked HTML: paragraphs kept as blank lines, no markup at all. */
+export function cookedToText(html: string): string {
+	const ENT: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", apos: "'", nbsp: ' ' };
+	return String(html ?? '')
+		.replace(/<(script|style)[\s\S]*?<\/\1>/gi, '')
+		// Discourse's picture boxes: the file name and size under a picture are not part of the post.
+		.replace(/<div class="meta">[\s\S]*?<\/div>/gi, '')
+		.replace(/<img[^>]*class="emoji[^"]*"[^>]*\balt="([^"]*)"[^>]*>/gi, '$1')
+		.replace(/<img[^>]*>/gi, '[picture]')
+		.replace(/<br\s*\/?>/gi, '\n')
+		.replace(/<\/(p|div|li|blockquote|h[1-6]|pre|tr|aside)>/gi, '\n\n')
+		.replace(/<li[^>]*>/gi, '- ')
+		.replace(/<[^>]+>/g, '')
+		.replace(/&(#x?[0-9a-f]+|[a-z0-9]+);/gi, (m, e: string) => {
+			if (ENT[e.toLowerCase()]) return ENT[e.toLowerCase()];
+			if (e[0] === '#') { const n = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10); return Number.isFinite(n) && n > 31 && n < 0x110000 ? String.fromCodePoint(n) : ''; }
+			return m;
+		})
+		.replace(/[ \t]+\n/g, '\n')
+		.replace(/\n{3,}/g, '\n\n')
+		.trim();
+}
+
+export interface ForumPost { n: number; user: string; name: string; at: string; text: string; url: string }
+
+/** A Discourse topic (GET /t/<id>.json) as attributed plain-text posts, oldest first; null if it does not look right. */
+export function parseTopic(data: unknown, base: string): { id: number; title: string; url: string; posts: ForumPost[]; more: number } | null {
+	const d = data as { id?: unknown; title?: unknown; slug?: unknown; posts_count?: unknown; post_stream?: { posts?: unknown[] } };
+	if (!d || typeof d !== 'object' || !Number.isInteger(d.id) || typeof d.title !== 'string' || !Array.isArray(d.post_stream?.posts)) return null;
+	const slug = typeof d.slug === 'string' && /^[a-z0-9-]+$/.test(d.slug) ? d.slug : 'topic';
+	const url = `${base}/t/${slug}/${d.id}`;
+	const posts: ForumPost[] = [];
+	for (const p of d.post_stream!.posts as Record<string, unknown>[]) {
+		if (!p || typeof p !== 'object' || p.hidden === true || p.deleted_at || p.post_type !== undefined && p.post_type !== 1) continue;
+		const n = Number(p.post_number);
+		const user = typeof p.username === 'string' ? p.username.slice(0, 60) : '';
+		if (!Number.isInteger(n) || !user) continue;
+		posts.push({
+			n, user,
+			name: typeof p.name === 'string' ? p.name.slice(0, 80) : '',
+			at: typeof p.created_at === 'string' && !Number.isNaN(Date.parse(p.created_at)) ? p.created_at : '',
+			text: cookedToText(String(p.cooked ?? '')).slice(0, 4000),
+			url: `${url}/${n}`,
+		});
+	}
+	const count = Number.isInteger(d.posts_count) ? Number(d.posts_count) : posts.length;
+	return { id: d.id as number, title: d.title.slice(0, 200), url, posts, more: Math.max(0, count - posts.length) };
+}
+
+/** "166", "https://forum.amybo.org/t/some-title/166", ".../166/3" → 166. */
+export function topicId(v: unknown): number | null {
+	if (v === null || v === undefined || v === '') return null;
+	const s = String(v).trim();
+	const m = /^\d+$/.test(s) ? [s, s] : /^https:\/\/forum\.amybo\.org\/t\/(?:[a-z0-9-]+\/)?(\d+)(?:\/\d+)?\/?$/.exec(s);
+	const n = m ? Number(m[1]) : NaN;
+	if (!Number.isInteger(n) || n <= 0) throw new DspError('Give a forum.amybo.org thread link or number.');
+	return n;
+}

@@ -67,3 +67,8 @@ test('amy.bo/preview goes to the AEP0.2 training preview, temporarily', async ()
 		assert.equal(r.headers.get('location'), 'https://aep02-training-preview.amybo-4p1.pages.dev/preview/');
 	}
 });
+test('amy.bo/DSP/<EXPERIMENT>/<Name> goes to the DSP story page on the main site, name and case kept', async () => {
+	const r = await get('/DSP/GLAS26DEC/Martin');
+	assert.equal(r.status, 302);
+	assert.equal(r.headers.get('location'), 'https://amybo.org/DSP/GLAS26DEC/Martin');
+});
