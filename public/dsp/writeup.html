@@ -50,6 +50,10 @@ th,td{border-bottom:1px solid var(--rule);padding:5px 10px 5px 0;text-align:left
 .ed .row,.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
 .meta{color:var(--ink2);font-size:14px}
 .crumb{font-size:15px;margin:0 0 6px}
+.decide button{font:inherit;font-size:15px;padding:7px 16px;border-radius:6px;border:1px solid var(--pru);background:var(--bg);color:var(--pru);cursor:pointer}
+.decide button.pri{background:var(--pru);color:var(--bg)}
+.decide button:disabled{opacity:.5;cursor:default}
+.decide [hidden]{display:none!important}
 </style>
 <!--DSP_ROUTE-->
 <script>window.DSP_WRITEUP = true;</script>

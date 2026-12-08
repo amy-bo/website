@@ -123,7 +123,7 @@
 		const roleLine = me.role === 'owner'
 			? 'You vote as an <b>owner</b> of ' + esc(poll.expLabel) + (me.admin ? ' (organiser).' : ' (you joined with the class code).')
 			: 'You vote as a <b>viewer</b>: owners are the people who joined ' + esc(poll.expLabel) + ' with its class code.';
-		let h = "<div class='dwrap'><h2 id='dech'>" + who + "'s hypothesis</h2><blockquote class='hyp'>" + paras(poll.hypothesis) + '</blockquote>';
+		let h = "<div class='dwrap'><h2 id='dech'>" + (window.DSP_WRITEUP ? 'Next steps: ' + who + "'s question" : who + "'s hypothesis") + "</h2><blockquote class='hyp'>" + paras(poll.hypothesis) + '</blockquote>';
 		// Forum
 		h += "<h3>From the forum</h3><div id='dforum'>";
 		if (!poll.forumTopic) h += "<p class='meta'>No forum thread is linked to this story yet.</p>";
