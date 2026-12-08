@@ -27,3 +27,9 @@
 /links/edit/*
   Referrer-Policy: no-referrer
   Cache-Control: no-store
+
+# DSP: a write-up shows live charts by framing the chart page (/dsp/?embed=1) on the same site; nobody else may frame it.
+/dsp/*
+  ! X-Frame-Options
+  Content-Security-Policy: frame-ancestors 'self'
+  Cache-Control: no-store

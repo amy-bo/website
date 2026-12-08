@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>AMYBO DSP write-up</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600&display=swap">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0f1217);--paper:light-dark(#f6f7f9,#161a21);--ink:light-dark(#10131a,#e9ecf1);--ink2:light-dark(#555c68,#a3abb8);
+--rule:light-dark(#dfe3e8,#2a303a);--pru:light-dark(#0b4f8a,#6fa8dc);--car:light-dark(#c1121f,#ff6b6b);--s90:light-dark(#f47230,#e76624)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 Literata,Georgia,serif;overflow-x:clip}
+a{color:var(--pru)}
+.wrap{max-width:760px;margin:0 auto;padding:28px 18px 8px}
+.top{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;justify-content:space-between;font-size:14px;color:var(--ink2);border-bottom:1px solid var(--rule);padding:10px 18px;max-width:100%}
+.top a{color:inherit}
+.btn{font:inherit;font-size:14px;padding:6px 12px;border:1px solid var(--pru);border-radius:6px;background:var(--bg);color:var(--pru);cursor:pointer;text-decoration:none;display:inline-block}
+.btn.pri{background:var(--pru);color:var(--bg)}
+h1{font-size:clamp(28px,4.5vw,40px);line-height:1.12;margin:6px 0 8px;font-weight:600;text-wrap:balance}
+.byline{color:var(--ink2);font-size:15px;margin:0 0 18px}
+.badge{font-size:12px;border:1px solid #d07a00;color:#d07a00;border-radius:10px;padding:0 7px;vertical-align:middle}
+.abstract{font-size:18px;border-left:3px solid var(--pru);padding:2px 0 2px 16px;margin:0 0 28px}
+h2{font-size:22px;line-height:1.25;margin:40px 0 10px;font-weight:600}
+h3{font-size:18px;margin:26px 0 8px}
+.cycle dl{display:grid;grid-template-columns:7.5em 1fr;gap:6px 14px;margin:0}
+.cycle dt{font-weight:600;color:var(--ink2);font-size:14px;text-transform:uppercase;letter-spacing:.04em;padding-top:3px}
+.cycle dd{margin:0}
+.cycle dd p{margin:0 0 8px}
+@media (max-width:560px){.cycle dl{grid-template-columns:1fr}.cycle dt{padding-top:8px}}
+figure{margin:16px 0 22px}
+figure img,figure video{max-width:100%;height:auto;border-radius:4px;display:block}
+figure iframe{width:100%;height:430px;border:1px solid var(--rule);border-radius:6px;background:var(--bg)}
+@media (max-width:560px){figure iframe{height:380px}}
+figcaption{font-size:14px;color:var(--ink2);margin-top:6px}
+.frames{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px}
+pre{background:var(--paper);border:1px solid var(--rule);border-radius:6px;padding:10px 12px;overflow-x:auto;font-size:14px;line-height:1.45}
+code{font-family:ui-monospace,Menlo,monospace;font-size:.9em}
+table{border-collapse:collapse;font-size:14px;margin:10px 0 16px;display:block;overflow-x:auto}
+th,td{border-bottom:1px solid var(--rule);padding:5px 10px 5px 0;text-align:left;vertical-align:top}
+.q{background:light-dark(#fff6e0,#2a2312);border-left:3px solid #d07a00;padding:6px 12px;margin:10px 0;font-size:15px}
+.more{font-size:15px}
+.foot{border-top:1px solid var(--rule);margin-top:40px;padding-top:16px;font-size:14px;color:var(--ink2)}
+.ed{background:var(--paper);border:1px solid var(--rule);border-radius:8px;padding:14px;margin:18px 0}
+.ed label{display:grid;gap:4px;font-size:14px;color:var(--ink2);margin:8px 0}
+.ed input,.ed textarea,.ed select{font:inherit;font-size:15px;color:var(--ink);background:var(--bg);border:1px solid var(--rule);border-radius:4px;padding:6px 8px;width:100%}
+.ed textarea{min-height:5em}
+.ed .row,.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+.meta{color:var(--ink2);font-size:14px}
+.crumb{font-size:15px;margin:0 0 6px}
+</style>
+<!--DSP_ROUTE-->
+<script>window.DSP_WRITEUP = true;</script>
+<script src="/dsp/amybo.js"></script>
+</head>
+<body>
+<nav class="top" aria-label="Write-up"><span><a href="/dsp/glas26dec">AMYBO DSP</a> · <span id="expname">GLAS26DEC</span></span>
+<span class="row" style="margin:0"><a class="btn" id="alldata" href="/dsp/#e-glas26dec">Show all data</a><button type="button" class="btn pri" id="customise">Customise view</button></span></nav>
+<main class="wrap" id="main"><p class="meta" id="msg">Loading the write-up…</p></main>
+<section class="decide" id="decide" hidden aria-labelledby="dech" style="padding:24px max(4vw,16px)"></section>
+<div class="wrap"><p class="foot" id="foot">Data: MN01's own Pioreactor database, read only. OD readings are uncalibrated. Text and data CC BY 4.0, credit AMYBO and the people who ran the experiment. Each step links to its details; every reading and log line is under Show all data.</p></div>
+<script src="/dsp/writeup.js"></script>
+</body>
+</html>

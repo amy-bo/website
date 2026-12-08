@@ -24,10 +24,11 @@ CREATE TABLE IF NOT EXISTS dsp_experiments (
 	created_at TEXT NOT NULL
 );
 
--- dsp_docs: saved views, notes and stories, one document per collection and author holding that author's items, exactly as
+-- dsp_docs: saved views, notes, stories and write-ups (a write-up: an ordered set of sections, each a hypothesis, test,
+-- result and conclusion with a figure, plus detail pages; its text is not seeded here but loaded at deploy time), one document per collection and author holding that author's items, exactly as
 -- the claude.ai version of the page stored them (so the page's code is unchanged). Authors write only their own.
 CREATE TABLE IF NOT EXISTS dsp_docs (
-	coll TEXT NOT NULL CHECK (coll IN ('views', 'notes', 'stories')),
+	coll TEXT NOT NULL CHECK (coll IN ('views', 'notes', 'stories', 'writeups')),
 	author TEXT NOT NULL,
 	data TEXT NOT NULL,
 	updated_at TEXT NOT NULL,

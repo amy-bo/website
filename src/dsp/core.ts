@@ -11,7 +11,7 @@ export class DspError extends Error {
 }
 
 export type Role = 'owner' | 'viewer';
-export const COLLS = ['views', 'notes', 'stories'] as const;
+export const COLLS = ['views', 'notes', 'stories', 'writeups'] as const;
 export type Coll = (typeof COLLS)[number];
 
 /** Most saved documents are a few kB; a person's whole set of views, notes or stories must stay under this. */

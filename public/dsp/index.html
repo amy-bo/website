@@ -127,6 +127,8 @@ h3.wh{font-size:14px;font-weight:600;margin:12px 0 0}
 #winbar{margin:4px 0 6px}
 @media(max-width:1100px){.side{display:flex;flex-direction:column}#storysec{order:-1}}
 </style>
+<script>if(/[?&]embed\b/.test(location.search)) document.documentElement.classList.add("embed")</script>
+<style>.embed body{background:transparent}.embed header,.embed .bar,.embed aside.side,.embed section.band,.embed footer,.embed #lb,.embed .main>div>.row,.embed #status,.embed .chead small,.embed #prog,.embed #winbar button{display:none!important}.embed .main{display:block;padding:0 4px}.embed .chead h2{font-size:15px;margin:0}</style>
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 <body>
 <div id="prog"></div>

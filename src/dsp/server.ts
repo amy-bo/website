@@ -30,6 +30,8 @@ export interface DspEnv {
 type Ctx = EventContext<DspEnv, string, Record<string, unknown>>;
 
 export const FORUM = 'https://forum.amybo.org';
+/** Media a write-up may show (served from the private bucket). The model pages are AMYBO's own self-contained three.js pages. */
+const MEDIA: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', html: 'text/html; charset=utf-8' };
 const isDev = (env: DspEnv) => env.DEV_MODE === 'true';
 const isLocal = (request: Request) => ['localhost', '127.0.0.1', '[::1]', '::1'].includes(new URL(request.url).hostname);
 const forumBase = (env: DspEnv) => (isDev(env) && env.DSP_FORUM_BASE ? env.DSP_FORUM_BASE.replace(/\/$/, '') : FORUM);
@@ -281,7 +283,33 @@ export async function dspApi(ctx: Ctx): Promise<Response> {
 			if (!env.DSP_DATA) throw new DspError('The data store is not set up (DSP_DATA).', 503, 'unavailable');
 			const obj = await env.DSP_DATA.get(`dsp/data/${file}`);
 			if (!obj) throw new DspError('Not found.', 404, 'not_found');
-			return new Response(obj.body as unknown as ReadableStream, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'private, max-age=60', etag: obj.httpEtag } });
+			return new Response(obj.body as unknown as ReadableStream, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'private, max-age=300', etag: obj.httpEtag } });
+		}
+
+		// Pictures, clips and model pages for write-ups, from the same private bucket (dsp/media/).
+		if (m === 'GET' && path.startsWith('media/')) {
+			const file = path.slice(6);
+			const type = MEDIA[(/\.([a-z0-9]+)$/.exec(file) ?? [])[1] ?? ''];
+			if (!type || !/^[a-z0-9][a-z0-9._-]{0,120}$/.test(file)) throw new DspError('Not found.', 404, 'not_found');
+			if (!env.DSP_DATA) throw new DspError('The data store is not set up (DSP_DATA).', 503, 'unavailable');
+			const key = `dsp/media/${file}`;
+			const headers: Record<string, string> = { 'content-type': type, 'cache-control': 'private, max-age=3600', 'accept-ranges': 'bytes', 'x-content-type-options': 'nosniff' };
+			// Video players (Safari on a phone in particular) ask for byte ranges.
+			const want = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('range') ?? '');
+			if (want && (want[1] || want[2])) {
+				const head = await env.DSP_DATA.head(key);
+				if (!head) throw new DspError('Not found.', 404, 'not_found');
+				const size = head.size;
+				let start = want[1] ? Number(want[1]) : Math.max(0, size - Number(want[2]));
+				let end = want[1] && want[2] ? Math.min(Number(want[2]), size - 1) : size - 1;
+				if (start >= size || start > end) return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } });
+				const part = await env.DSP_DATA.get(key, { range: { offset: start, length: end - start + 1 } });
+				if (!part) throw new DspError('Not found.', 404, 'not_found');
+				return new Response(part.body as unknown as ReadableStream, { status: 206, headers: { ...headers, 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': String(end - start + 1) } });
+			}
+			const obj = await env.DSP_DATA.get(key);
+			if (!obj) throw new DspError('Not found.', 404, 'not_found');
+			return new Response(obj.body as unknown as ReadableStream, { headers: { ...headers, etag: obj.httpEtag } });
 		}
 
 		if (m === 'GET' && path === 'me') {
@@ -399,19 +427,24 @@ export async function dspApi(ctx: Ctx): Promise<Response> {
 	}
 }
 
-/** amybo.org/DSP/<EXPERIMENT>/<Name> (any case): the DSP page, told which story to play. */
+/**
+ * amybo.org/DSP/<EXPERIMENT>/<Name>[/<detail>] (any case): that person's write-up of the experiment (public/dsp/writeup.html),
+ * or one of its detail pages. /DSP and /DSP/<EXPERIMENT> give the experiment admin's write-up. /dsp/ itself is the chart
+ * explorer with every series, log and the automatic write-up ("Show all data").
+ */
 export async function dspPage(ctx: Ctx & { env: DspEnv & { ASSETS: { fetch: (r: Request | string) => Promise<Response> } } }): Promise<Response | null> {
 	const url = new URL(ctx.request.url);
-	// Files beside the page (/dsp/amybo.js, /dsp/img/…) and the page itself (/dsp/) are served as they are.
-	const m = /^\/dsp(?:\/([a-z0-9-]+))?(?:\/([^/.]+))?\/?$/i.exec(url.pathname);
+	// Files beside the pages (/dsp/amybo.js, /dsp/img/…) and the explorer itself (/dsp/) are served as they are.
+	const m = /^\/dsp(?:\/([a-z0-9-]+))?(?:\/([^/.]+))?(?:\/([a-z0-9-]+))?\/?$/i.exec(url.pathname);
 	if (!m || ctx.request.method !== 'GET' || url.pathname === '/dsp/') return null;
-	const [, expRaw, ownerRaw] = m;
-	if (expRaw && ['img', 'data'].includes(expRaw.toLowerCase())) return null;
+	const [, expRaw, ownerRaw, detailRaw] = m;
+	if (expRaw && ['img', 'data', 'writeup', 'amybo'].includes(expRaw.toLowerCase())) return null;
 	if (!(await signedInEmail(ctx.env, ctx.request))) return new Response('Please sign in (Cloudflare Access).', { status: 401 });
-	const route = { exp: expRaw ? decodeURIComponent(expRaw).toLowerCase() : null, owner: ownerRaw ? decodeURIComponent(ownerRaw) : null };
-	if (route.exp && !/^[a-z0-9-]{1,64}$/.test(route.exp)) return new Response('Not found', { status: 404 });
-	if (route.owner && !/^[\p{L}\p{N} _-]{1,24}$/u.test(route.owner)) return new Response('Not found', { status: 404 });
-	const page = await ctx.env.ASSETS.fetch(new Request(new URL('/dsp/', url)));
+	let owner: string | null = null;
+	try { owner = ownerRaw ? decodeURIComponent(ownerRaw) : null; } catch { return new Response('Not found', { status: 404 }); }
+	const route = { exp: (expRaw ?? 'glas26dec').toLowerCase(), owner, detail: detailRaw ? detailRaw.toLowerCase() : null };
+	if (owner && !/^[\p{L}\p{N} _-]{1,24}$/u.test(owner)) return new Response('Not found', { status: 404 });
+	const page = await ctx.env.ASSETS.fetch(new Request(new URL('/dsp/writeup.html', url)));
 	const html = (await page.text()).replace('<!--DSP_ROUTE-->', `<script>window.DSP_ROUTE=${JSON.stringify(route).replace(/</g, '\\u003c')}</script>`);
 	return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex' } });
 }

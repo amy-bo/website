@@ -81,6 +81,8 @@
 			return Object.fromEntries(ids.map((i) => [i, profiles[i] || { name: '' }]));
 		},
 	};
+	// For the write-up page (writeup.js).
+	window.DSP = { call, me: mePromise, profiles: (ids) => user.profiles(ids), refresh, cache, listeners, esc, q };
 	window.claude = {
 		async use(what) {
 			const me = await mePromise;
@@ -91,6 +93,7 @@
 
 	// ---------- the end of the story: hypothesis, forum thread, vote ----------
 	let me = null, poll = null, forum = null, shown = false, ownerName = ROUTE.owner, atLast = null;
+	if (ROUTE.detail) return; // detail pages have no vote
 	const el = () => document.getElementById('decide');
 	const fmt = (iso) => { if (!iso) return ''; const d = new Date(iso); return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) + ', ' + d.toISOString().slice(11, 16) + ' UTC'; };
 	const paras = (t) => String(t || '').split(/\n{2,}/).map((p) => '<p>' + esc(p).replace(/\n/g, '<br>') + '</p>').join('');
@@ -206,7 +209,7 @@
 		ownerName = (p[me.ownerId] && p[me.ownerId].name) || ROUTE.owner;
 		render();
 		loadForum();
-		if (atLast && atLast.author === me.ownerId) show(false);
+		if (window.DSP_WRITEUP || (atLast && atLast.author === me.ownerId)) show(false);
 		setInterval(async () => {
 			if (!shown || document.visibilityState !== 'visible') return;
 			try { const fresh = (await call('poll?' + q({ exp: expForMe, owner: ROUTE.owner }))).poll; const typing = document.activeElement && /input|textarea/i.test(document.activeElement.tagName) && el().contains(document.activeElement);
