@@ -131,8 +131,9 @@ People apply at [amybo.org/remote](https://amybo.org/remote/) (amy.bo/remote red
 ## Zotero sync of closed-access papers (amybo.org/zotero/sync)
 
 A one-time sign-up: a member pastes a **read-only** Zotero key (own library + notes, no write, no files), and from then on
-the cron Worker copies every paper in their My Library collection **AMYBO closed** into the AMYBO group library
-(`ZOTERO_GROUP_ID`, 6719845) until they press Stop on that page or delete the key at zotero.org.
+every paper in their My Library collection **AMYBO closed** into the AMYBO group library
+(`ZOTERO_GROUP_ID`, 6719845), about 30 seconds after they change it, until they press Stop on that page or delete the key
+at zotero.org.
 
 - **What goes:** item fields, creators, abstract, DOI, tags, child notes, and PDF highlights and comments as one child
   note. Every copy gets the tag `Closed Access`. **Never** files or attachments (not read, never sent).
@@ -140,8 +141,18 @@ the cron Worker copies every paper in their My Library collection **AMYBO closed
   drag leaves, as on Martin's first 50), or by `owl:sameAs` on the group item (what this sync writes, so Zotero desktop
   treats them as linked items and a later drag by hand makes no second copy). The same DOI or title without a link is
   reported and left alone.
-- **Incremental:** each person's library is checked every `ZOTERO_SYNC_MINUTES` (60) with Zotero's `since` versions;
-  nothing changed costs one request (304). A first big sync carries on every 5 minutes within `ZOTERO_MAX_REQUESTS`
+- **Push:** the `ZoteroStream` Durable Object (`workers/cron/stream.ts`, logic in `src/zotero/stream.ts`, SQLite-backed as
+  the Workers Free plan requires) keeps one WebSocket to Zotero's [streaming API](https://www.zotero.org/support/dev/web_api/v3/streaming_api)
+  with each person's key subscribed to their own library only. A `topicUpdated` runs that person's sync 30 s after the last
+  change of a burst (at most 3 minutes after the first). A key Zotero refuses closes the whole connection (code 4403), so
+  keys are subscribed one at a time; the refused person is synced at once (a 403 there revokes them as below) and left out
+  of the next connection. A watchdog alarm every minute runs due syncs, reconnects with backoff, picks up sign-ups and
+  stops from D1, and every 10 minutes re-sends one subscription to prove the line is alive. Keys are held in memory only.
+  The cron starts the object if it is not running. `ZOTERO_PUSH = "false"` turns it off.
+- **Incremental, with a daily backup:** a sync reads only what changed, with Zotero's `since` versions; nothing changed
+  costs one request (304). The cron also checks each person fully every `ZOTERO_SYNC_MINUTES` (1440: once a day, for
+  anything the stream missed; set 60 with push off). A D1 run lock keeps a push and the cron from syncing at once.
+  `ZOTERO_DRY_RUN = "true"` reads everything and refuses every write before it leaves, for a first look. A first big sync carries on every 5 minutes within `ZOTERO_MAX_REQUESTS`
   (default 35 a run on the Workers free plan, 500 with `PAID_PLAN=true`). Backoff and Retry-After are obeyed; writes carry
   `If-Unmodified-Since-Version` (and `Zotero-Write-Token` on creates).
 - **Removed from the collection:** the group copy stays and is no longer updated (logged). A copy deleted in the group is
@@ -151,10 +162,11 @@ the cron Worker copies every paper in their My Library collection **AMYBO closed
 - **Keys at rest:** AES-256-GCM under `ZOTERO_KEY_SECRET` (a secret on the Pages project and the cron Worker, same value).
   The group write key `ZOTERO_GROUP_KEY` is a secret on the cron Worker only. Without both, the cron does nothing.
 
-Code: `src/zotero/` (`core.ts` mapping and matching, `api.ts` Zotero client, `sync.ts` the scheduled run, `server.ts` the
-page's API), `functions/api/zotero/`, `src/components/zotero/SyncForm.astro`, `src/content/docs/zotero/sync.mdx`, tables in
+Code: `src/zotero/` (`core.ts` mapping and matching, `api.ts` Zotero client, `sync.ts` the sync run, `stream.ts` the push,
+`server.ts` the page's API), `workers/cron/stream.ts`, `functions/api/zotero/`, `src/components/zotero/SyncForm.astro`, `src/content/docs/zotero/sync.mdx`, tables in
 `eventsandeye/migrations/0018_zotero_sync.sql`. Tests: `tests/zotero.test.mjs` against an in-memory Zotero
-(`tests/helpers/zotero-fake.mjs`) loaded with a recorded, sanitised fixture. A read-only dry run against real libraries:
+(`tests/helpers/zotero-fake.mjs`) loaded with a recorded, sanitised fixture; `tests/zotero-stream.test.mjs` drives the push with a stand-in for
+stream.zotero.org that behaves as the real one does. A read-only dry run against real libraries:
 `node scripts/zotero-dry-run.mjs --hdr <file with "Zotero-API-Key: ...">` (every non-GET is refused before it leaves).
 
 ## Deploying from GitHub (the quick route)

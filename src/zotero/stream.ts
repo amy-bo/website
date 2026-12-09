@@ -371,7 +371,9 @@ export class StreamCore {
 		const id = ids[this.probeNext++ % ids.length];
 		this.probeAt = this.probeSent = this.now();
 		void this.subscribe(id, this.subs.get(id)!.key).then((ok) => {
-			if (ok) this.probeAt = 0;
+			if (!ok) return;
+			this.probeAt = 0;
+			this.note(`liveness check answered (user ${id})`);
 		});
 	}
 
