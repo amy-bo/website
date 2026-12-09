@@ -16,9 +16,23 @@ ORG_NAME = "AMYBO"
 ORG_FOOTER = "AMYBO is a non-profit trading name of andeye Ltd, registered in Scotland, company number SC665704."
 PRIVACY_URL = "/privacy/"
 EVENTSANDEYE_URL = "https://github.com/andeyePro/eventsandeye"
-# Zotero sync (src/zotero/): the AMYBO group library papers are copied into, and how often each person is checked.
+# Zotero sync (src/zotero/): the AMYBO group library papers are copied into, and how often the cron fully checks each
+# person. Changes arrive by push (the ZoteroStream Durable Object below), so the cron's check is the daily backup.
+# To go back to hourly polling only: ZOTERO_PUSH = "false" and ZOTERO_SYNC_MINUTES = "60".
 ZOTERO_GROUP_ID = "6719845"
-ZOTERO_SYNC_MINUTES = "60"
+ZOTERO_SYNC_MINUTES = "1440"
+ZOTERO_PUSH = "true"
+
+# ZoteroStream (workers/cron/stream.ts): holds the connection to wss://stream.zotero.org. SQLite-backed, as the Workers
+# Free plan requires. One instance, always in memory: about 10,800 of the free 13,000 GB-s a day, and about 1,800 of the
+# free 100,000 Durable Object requests (a watchdog alarm a minute, the cron's check every 5 minutes, and the syncs).
+[[durable_objects.bindings]]
+name = "ZOTERO_STREAM"
+class_name = "ZoteroStream"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ZoteroStream"]
 
 [[d1_databases]]
 binding = "DB"

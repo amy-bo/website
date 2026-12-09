@@ -40,8 +40,17 @@ export interface ZResponse<T = unknown> {
 	headers: Headers;
 }
 
+/** A write refused before it left, because ZOTERO_DRY_RUN is on. */
+export class DryRunRefused extends Error {
+	constructor(method: string, path: string) {
+		super(`dry run: ${method} ${path.replace(/\?.*/, '')} not sent`);
+	}
+}
+
 export interface ClientOptions {
 	fetch?: typeof fetch;
+	/** Refuse every request that is not a GET before it leaves (ZOTERO_DRY_RUN): nothing is written anywhere. */
+	dryRun?: boolean;
 	/** Most requests this client may make (default: no limit). */
 	budget?: number;
 	now?: () => number;
@@ -51,12 +60,16 @@ export class ZoteroClient {
 	readonly fetch: typeof fetch;
 	used = 0;
 	budget: number;
+	readonly dryRun: boolean;
+	/** Writes refused by the dry run. */
+	refused: string[] = [];
 	/** Set from a Backoff header: no new work should start before this (epoch ms). */
 	backoffUntil = 0;
 	private now: () => number;
 	constructor(o: ClientOptions = {}) {
 		this.fetch = o.fetch ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
 		this.budget = o.budget ?? Infinity;
+		this.dryRun = !!o.dryRun;
 		this.now = o.now ?? Date.now;
 	}
 	get spent() {
@@ -64,6 +77,11 @@ export class ZoteroClient {
 	}
 
 	async request<T = unknown>(method: string, path: string, key: string, o: { body?: unknown; headers?: Record<string, string>; okStatuses?: number[] } = {}): Promise<ZResponse<T>> {
+		if (this.dryRun && method !== 'GET') {
+			const e = new DryRunRefused(method, path);
+			this.refused.push(e.message);
+			throw e;
+		}
 		if (this.used >= this.budget) throw new OutOfBudget();
 		this.used++;
 		const headers: Record<string, string> = { 'Zotero-API-Version': '3', 'Zotero-API-Key': key, ...(o.headers ?? {}) };

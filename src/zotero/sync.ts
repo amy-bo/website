@@ -29,8 +29,15 @@ export interface ZoteroEnv extends EventsEnv {
 	ZOTERO_GROUP_KEY?: string;
 	/** 32+ random characters, as a secret on both the Pages project and the cron Worker: encrypts people's keys at rest. */
 	ZOTERO_KEY_SECRET?: string;
-	/** Minutes between checks of each person's library (default 60). */
+	/**
+	 * Minutes between the cron's full checks of each person's library (default 60). With push (ZOTERO_PUSH, the
+	 * ZoteroStream Durable Object) this is the daily backup check: 1440.
+	 */
 	ZOTERO_SYNC_MINUTES?: string;
+	/** "false" turns push off: no stream connection, the cron alone (then set ZOTERO_SYNC_MINUTES back to 60). */
+	ZOTERO_PUSH?: string;
+	/** "true": read everything, write nothing (every non-GET refused before it leaves, and reported). For a first look. */
+	ZOTERO_DRY_RUN?: string;
 	/** Most Zotero requests in one run (default 35 on the free plan, 500 with PAID_PLAN=true). */
 	ZOTERO_MAX_REQUESTS?: string;
 	/** A group collection key new copies are filed in (default: none, so they are Unfiled, tagged Closed Access). */
@@ -61,6 +68,8 @@ export interface RunReport {
 	requests: number;
 	groupVersion?: number;
 	people: PersonReport[];
+	/** ZOTERO_DRY_RUN: the writes that were refused. */
+	refused?: string[];
 }
 
 class GroupKeyError extends Error {}
@@ -94,6 +103,27 @@ export interface RunOptions {
 	/** Process people even if not due (the dry run). */
 	all?: boolean;
 	budget?: number;
+	/** Only these people, due or not (a push from the Zotero stream). */
+	userIds?: number[];
+}
+
+/** How long one run may hold the run lock before another may take it (a run cut off mid-way frees it this way). */
+export const LOCK_MS = 10 * 60_000;
+
+/**
+ * One run at a time: the cron's backup check and a push from the stream must never sync the same person at once (two
+ * runs could both create the same group copy). The lock is a zotero_meta row holding its expiry time.
+ */
+export async function takeLock(db: D1Database, now: number): Promise<string | null> {
+	const until = String(now + LOCK_MS);
+	const row = await db
+		.prepare("INSERT INTO zotero_meta (name, value) VALUES ('run_lock', ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value WHERE CAST(zotero_meta.value AS INTEGER) < ? RETURNING value")
+		.bind(until, now)
+		.first<{ value: string }>();
+	return row?.value === until ? until : null;
+}
+export async function dropLock(db: D1Database, token: string) {
+	await db.prepare("DELETE FROM zotero_meta WHERE name = 'run_lock' AND value = ?").bind(token).run();
 }
 
 /** One scheduled run. Cheap when nobody is due: no Zotero request at all. */
@@ -105,15 +135,20 @@ export async function runZoteroSync(env: ZoteroEnv, o: RunOptions = {}): Promise
 	const pause = Number((await getMeta(db, 'pause_until')) ?? 0);
 	if (pause > now()) return { ...report, why: `Zotero asked us to wait until ${new Date(pause).toISOString()}` };
 	if (await getMeta(db, 'group_error')) return { ...report, why: 'the group key failed; fix ZOTERO_GROUP_KEY, then delete zotero_meta group_error' };
+	const ids = (o.userIds ?? []).filter((n) => Number.isInteger(n));
+	if (o.userIds && !ids.length) return { ...report, why: 'nobody named' };
+	const which = o.userIds ? `AND user_id IN (${ids.map(() => '?').join(', ')})` : o.all ? '' : 'AND next_due <= ?';
 	const people = (
-		await db.prepare(`SELECT * FROM zotero_people WHERE status IN ('active', 'no-collection') AND key_enc IS NOT NULL ${o.all ? '' : 'AND next_due <= ?'} ORDER BY next_due LIMIT 20`)
-			.bind(...(o.all ? [] : [now()]))
+		await db.prepare(`SELECT * FROM zotero_people WHERE status IN ('active', 'no-collection') AND key_enc IS NOT NULL ${which} ORDER BY next_due LIMIT 20`)
+			.bind(...(o.userIds ? ids : o.all ? [] : [now()]))
 			.all<PersonRow>()
 	).results ?? [];
-	if (!people.length) return { ...report, why: 'nobody due' };
+	if (!people.length) return { ...report, why: o.userIds ? 'nobody named is syncing' : 'nobody due' };
+	const lock = await takeLock(db, now());
+	if (!lock) return { ...report, why: 'locked: another run is under way' };
 
 	const budget = o.budget ?? (Number(env.ZOTERO_MAX_REQUESTS) || (env.PAID_PLAN === 'true' ? 500 : 35));
-	const client = new ZoteroClient({ fetch: o.fetch, budget, now });
+	const client = new ZoteroClient({ fetch: o.fetch, budget, now, dryRun: env.ZOTERO_DRY_RUN === 'true' });
 	const run = new Run(env, client, now);
 	report.ran = true;
 	try {
@@ -134,8 +169,10 @@ export async function runZoteroSync(env: ZoteroEnv, o: RunOptions = {}): Promise
 		} else if (!(e instanceof OutOfBudget)) throw e;
 	} finally {
 		if (client.backoffUntil > now()) await setMeta(db, 'pause_until', String(client.backoffUntil));
+		await dropLock(db, lock);
 	}
 	report.requests = client.used;
+	if (client.dryRun) report.refused = client.refused;
 	report.groupVersion = run.groupVersion;
 	return report;
 }
