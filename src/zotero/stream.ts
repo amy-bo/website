@@ -416,7 +416,8 @@ export class StreamCore {
 				continue;
 			}
 			if (p && p.left > 0) {
-				after[id] = { first: d.first, at: this.now() + 10_000, why: `${p.left} papers still to sync` };
+				this.note(`synced user ${id} part-way (${d.why}): created ${p.created.length}, updated ${p.updated.length}, unchanged ${p.unchanged.length}; ${p.left} papers left, carrying on in 10 s; ${r.requests} requests`);
+				after[id] = { first: d.first, at: this.now() + 10_000, why: d.why };
 				continue;
 			}
 			delete after[id];
