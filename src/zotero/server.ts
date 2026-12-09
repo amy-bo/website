@@ -167,6 +167,6 @@ export async function postStatus(ctx: Ctx) {
 	const body = await readBody(ctx.request);
 	const p = await personFor(ctx, body);
 	if (!p) return { ok: true, status: 'unknown' };
-	const counts = ((await ctx.env.DB.prepare('SELECT state, COUNT(*) AS n FROM zotero_items WHERE user_id = ? GROUP BY state').bind(p.user_id).all<{ state: string; n: number }>()).results ?? []).reduce<Record<string, number>>((a, r) => ((a[r.state] = r.n), a), {});
+	const counts = ((await ctx.env.DB.prepare('SELECT state, COUNT(*) AS n FROM zotero_items WHERE user_id = ? GROUP BY state').bind(p.user_id).all<{ state: string; n: number }>()).results ?? []).reduce((a: Record<string, number>, r: { state: string; n: number }) => ((a[r.state] = r.n), a), {} as Record<string, number>);
 	return { ok: true, status: p.status, name: p.display_name || p.username, lastSync: p.last_ok_at, lastError: p.last_error, counts };
 }
