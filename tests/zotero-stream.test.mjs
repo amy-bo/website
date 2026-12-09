@@ -301,13 +301,13 @@ test('a dropped connection is made again after Zotero\'s retry, backing off, and
 	assert.ok(w.store.alarm - w.clock.t <= S.WATCHDOG_MS);
 });
 
-test('a silent dead line is noticed by the 10-minute check and replaced', async () => {
+test('a silent dead line is noticed by the 2-minute check and replaced', async () => {
 	const w = world({ sync: async () => ({ ran: true, requests: 1, people: [] }) });
 	await signUp(w);
 	await w.s.ensure();
 	const first = w.stream.ws;
 	for (let i = 0; i < 9; i++) await advance(w, 60_000);
-	assert.equal(w.stream.connects, 1);
+	assert.equal(w.stream.connects, 1, 'checks answered: the same connection');
 	w.stream.silent = first;
 	for (let i = 0; i < 3; i++) await advance(w, 60_000);
 	assert.ok(w.stream.connects >= 2, 'reconnected');

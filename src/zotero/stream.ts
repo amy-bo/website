@@ -21,7 +21,7 @@
 // Keeping it alive (https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/): an outbound
 // WebSocket cannot hibernate, and keeps the object in memory for at most 15 minutes from when it opened; an idle object
 // is evicted after 70-140 s. So an alarm fires every minute (the watchdog): it runs the syncs that are due, reconnects
-// if the socket closed, picks up sign-ups and stops from D1, and every 10 minutes checks Zotero still answers. Keys are
+// if the socket closed, picks up sign-ups and stops from D1, and every 2 minutes checks Zotero still answers. Keys are
 // only ever held in memory here, never written to the object's storage.
 import type { D1Database } from '@cloudflare/workers-types';
 import { decryptKey } from './core';
@@ -34,8 +34,13 @@ export const DEBOUNCE_MS = 30_000;
 export const MAX_WAIT_MS = 3 * 60_000;
 /** The watchdog alarm: under the 70 s after which an idle object may be evicted. */
 export const WATCHDOG_MS = 60_000;
-/** Check Zotero still answers on the connection this often (a re-sent subscription). */
-export const PROBE_MS = 10 * 60_000;
+/**
+ * Check Zotero still answers on the connection this often (a re-sent subscription). Measured 9 Dec 2026 with wrangler
+ * dev: a connection left quiet for 10 minutes was found dead (1006) the moment it was next used, while one checked every
+ * 2 to 2.5 minutes stayed up (node's client, which answers WebSocket pings, kept an idle one 11 minutes). So: often.
+ * Each answer is one incoming message, 1/20 of a request: about 30 requests a day.
+ */
+export const PROBE_MS = 2 * 60_000;
 /** No answer to a subscription or a check within this: the connection is taken as dead and made again. */
 export const REPLY_MS = 30_000;
 /** Reconnect delays: Zotero's "retry" (10 s), doubling, at most this. */

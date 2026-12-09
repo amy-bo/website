@@ -147,7 +147,8 @@ at zotero.org.
   change of a burst (at most 3 minutes after the first). A key Zotero refuses closes the whole connection (code 4403), so
   keys are subscribed one at a time; the refused person is synced at once (a 403 there revokes them as below) and left out
   of the next connection. A watchdog alarm every minute runs due syncs, reconnects with backoff, picks up sign-ups and
-  stops from D1, and every 10 minutes re-sends one subscription to prove the line is alive. Keys are held in memory only.
+  stops from D1, and every 2 minutes re-sends one subscription to prove the line is alive (a line left quiet for 10 minutes was found dead
+  in testing). Keys are held in memory only.
   The cron starts the object if it is not running. `ZOTERO_PUSH = "false"` turns it off.
 - **Incremental, with a daily backup:** a sync reads only what changed, with Zotero's `since` versions; nothing changed
   costs one request (304). The cron also checks each person fully every `ZOTERO_SYNC_MINUTES` (1440: once a day, for
