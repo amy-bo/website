@@ -1,0 +1,172 @@
+// Zotero sync: the sign-up page's API (functions/api/zotero/). Public, no sign-in: the Zotero key itself proves who the
+// person is, and every answer is about that key only.
+//   POST /api/zotero/check  {key}            what the key can do, the "AMYBO closed" collection and what would sync
+//   POST /api/zotero/start  {key}            start syncing: the key is stored encrypted; answers a stop token
+//   POST /api/zotero/stop   {token} | {key}  stop: the key is deleted at once
+//   POST /api/zotero/status {token}          whether it is syncing, and how far it has got
+// Requests are JSON only (a cross-site form cannot send them) and limited per address.
+import { notifyEmail } from '../../eventsandeye/src/env';
+import { randomToken } from '../../eventsandeye/src/util';
+import { ZoteroClient, ZoteroHttpError, ZoteroPause } from './api';
+import { checkAccess, COLLECTION_NAME, encryptKey, findGroupCopy, isKeyShape, type KeyInfo, keyHash, stopHash, ZoteroUserError, type ZoteroData, hashHex } from './core';
+import { getPerson, indexLookup, indexSize, log, nowIso, type PersonRow } from './db';
+import { findCollections, type ZoteroEnv } from './sync';
+
+export type Ctx = EventContext<ZoteroEnv, string, Record<string, unknown>>;
+export interface ServerOptions {
+	fetch?: typeof fetch;
+}
+/** Key checks and sign-ups per address per hour. */
+export const MAX_CHECKS_PER_HOUR = 30;
+/** Papers listed on the page (the sync itself has no limit). */
+const PREVIEW_MAX = 300;
+
+const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
+
+export function handle(fn: (ctx: Ctx, o: ServerOptions) => Promise<unknown>, o: ServerOptions = {}) {
+	return async (ctx: Ctx): Promise<Response> => {
+		try {
+			const r = await fn(ctx, o);
+			return r instanceof Response ? r : json(r);
+		} catch (e) {
+			if (e instanceof ZoteroUserError) return json({ ok: false, error: e.message }, e.status);
+			if (e instanceof ZoteroPause) return json({ ok: false, error: 'Zotero is busy just now. Please try again in a few minutes.' }, 503);
+			console.error('zotero', e instanceof Error ? e.message : e);
+			return json({ ok: false, error: `Something went wrong. Please try again, or email ${notifyEmail(ctx.env)}.` }, 500);
+		}
+	};
+}
+
+async function readBody(request: Request): Promise<Record<string, unknown>> {
+	if (!(request.headers.get('content-type') || '').includes('application/json')) throw new ZoteroUserError('Expected JSON.', 415);
+	const text = await request.text();
+	if (text.length > 4000) throw new ZoteroUserError('Request too large.', 413);
+	try {
+		const v = JSON.parse(text);
+		if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+	} catch {}
+	throw new ZoteroUserError('Invalid JSON.');
+}
+
+async function limit(ctx: Ctx) {
+	const ip = ctx.request.headers.get('cf-connecting-ip') || 'unknown';
+	const ipKey = await hashHex(`zotero-ip:${ctx.env.TOKEN_SECRET ?? ''}:${ip}`);
+	const hour = Math.floor(Date.now() / 3_600_000);
+	const db = ctx.env.DB;
+	await db.prepare('DELETE FROM zotero_attempts WHERE hour < ?').bind(hour - 1).run();
+	const row = await db.prepare('INSERT INTO zotero_attempts (ip_key, hour, n) VALUES (?, ?, 1) ON CONFLICT (ip_key, hour) DO UPDATE SET n = n + 1 RETURNING n').bind(ipKey, hour).first<{ n: number }>();
+	if ((row?.n ?? 0) > MAX_CHECKS_PER_HOUR) throw new ZoteroUserError('Too many tries from here this hour. Please wait a while and try again.', 429);
+}
+
+function readKey(body: Record<string, unknown>): string {
+	const key = typeof body.key === 'string' ? body.key.trim() : '';
+	if (!isKeyShape(key)) throw new ZoteroUserError('That does not look like a Zotero key: it should be 24 letters and numbers. Copy it again from zotero.org.');
+	return key;
+}
+
+/** /keys/current, plus the collection. Shared by check and start. */
+async function inspect(key: string, o: ServerOptions) {
+	const client = new ZoteroClient({ fetch: o.fetch, budget: 12 });
+	let info: KeyInfo;
+	try {
+		info = (await client.get<KeyInfo>('/keys/current', key)).data;
+	} catch (e) {
+		if (e instanceof ZoteroHttpError && (e.status === 403 || e.status === 404 || e.status === 401)) throw new ZoteroUserError('Zotero does not recognise this key. It may have been deleted, or not copied in full.');
+		throw e;
+	}
+	if (!info || typeof info.userID !== 'number') throw new ZoteroUserError('Zotero did not say whose key this is. Please try again.');
+	const access = checkAccess(info);
+	const collections = access.ok ? await findCollections(client, info.userID, key) : [];
+	return { client, info, access, collections };
+}
+
+export async function postCheck(ctx: Ctx, o: ServerOptions) {
+	const body = await readBody(ctx.request);
+	await limit(ctx);
+	const key = readKey(body);
+	const { client, info, access, collections } = await inspect(key, o);
+	const person = await getPerson(ctx.env.DB, info.userID);
+	const out = {
+		ok: true,
+		user: { id: info.userID, name: info.displayName || info.username || String(info.userID) },
+		access,
+		syncing: person?.status === 'active' || person?.status === 'no-collection',
+		collection: null as null | { key: string; name: string; others: number; papers: { title: string; who: string; year: string; doi: string; status: string }[]; total: number; truncated: boolean },
+	};
+	if (!access.ok || !collections.length) return out;
+	const c = collections[0];
+	const top = await client.getAll<{ key: string; data: ZoteroData; meta?: { creatorSummary?: string; parsedDate?: string } }>(`/users/${info.userID}/collections/${c.key}/items/top?format=json&sort=title`, key, { max: PREVIEW_MAX });
+	const groupKnown = (await indexSize(ctx.env.DB)) > 0;
+	const look = indexLookup(ctx.env.DB);
+	const gid = ctx.env.ZOTERO_GROUP_ID || '6719845';
+	const papers = [];
+	for (const it of top?.items ?? []) {
+		let status = 'new: will be added';
+		if (it.data.itemType === 'attachment') status = 'a file on its own: skipped';
+		else if (groupKnown) {
+			const row = await ctx.env.DB.prepare('SELECT group_key, state FROM zotero_items WHERE user_id = ? AND source_key = ?').bind(info.userID, it.key).first<{ group_key: string | null; state: string }>();
+			const m = await findGroupCopy(it, info.userID, gid, look, row?.group_key);
+			status = m.kind === 'none' ? 'new: will be added'
+				: m.kind === 'same-doi' || m.kind === 'same-title' ? 'already in the group, not linked: left alone (tell Martin)'
+				: m.kind === 'group-deleted' ? 'deleted from the group: not added again'
+				: 'already in the group: kept up to date';
+		} else if (it.data.relations && JSON.stringify(it.data.relations).includes(`/groups/${gid}/items/`)) status = 'already in the group: kept up to date';
+		papers.push({ title: String(it.data.title || '(untitled)').replace(/<[^>]+>/g, '').slice(0, 200), who: it.meta?.creatorSummary ?? '', year: it.meta?.parsedDate?.slice(0, 4) ?? '', doi: String(it.data.DOI ?? ''), status });
+	}
+	out.collection = { key: c.key, name: c.name, others: collections.length - 1, papers, total: top?.items.length ?? 0, truncated: (top?.items.length ?? 0) >= PREVIEW_MAX };
+	return out;
+}
+
+export async function postStart(ctx: Ctx, o: ServerOptions) {
+	const body = await readBody(ctx.request);
+	await limit(ctx);
+	const key = readKey(body);
+	if (!ctx.env.ZOTERO_KEY_SECRET) throw new ZoteroUserError('Syncing is not switched on yet. Please try again later.', 503);
+	const { info, access, collections } = await inspect(key, o);
+	if (!access.ok) throw new ZoteroUserError(`This key can't be used yet. ${access.problems.join(' ')}`);
+	const db = ctx.env.DB;
+	const token = randomToken(24);
+	const now = nowIso();
+	const set = {
+		username: info.username ?? null, display_name: info.displayName ?? null, key_enc: await encryptKey(ctx.env.ZOTERO_KEY_SECRET, key), key_hash: await keyHash(key), stop_hash: await stopHash(token),
+		collection_key: collections[0]?.key ?? null, status: collections.length ? 'active' : 'no-collection',
+	};
+	// A key already used by someone else's row cannot happen (keys belong to one user), but a re-used key from an earlier
+	// sign-up of the same person is fine: the row is theirs.
+	await db.prepare('UPDATE zotero_people SET key_hash = NULL WHERE key_hash = ? AND user_id <> ?').bind(set.key_hash, info.userID).run();
+	await db
+		.prepare(`INSERT INTO zotero_people (user_id, username, display_name, key_enc, key_hash, stop_hash, collection_key, status, stop_reason, lib_version, pending, next_due, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, 0, ?, ?)
+			ON CONFLICT (user_id) DO UPDATE SET username = excluded.username, display_name = excluded.display_name, key_enc = excluded.key_enc, key_hash = excluded.key_hash,
+			stop_hash = excluded.stop_hash, collection_key = excluded.collection_key, status = excluded.status, stop_reason = NULL, next_due = 0, updated_at = excluded.updated_at,
+			lib_version = CASE WHEN zotero_people.collection_key IS excluded.collection_key THEN zotero_people.lib_version ELSE 0 END`)
+		.bind(info.userID, set.username, set.display_name, set.key_enc, set.key_hash, set.stop_hash, set.collection_key, set.status, now, now)
+		.run();
+	await log(db, info.userID, 'started', `${set.display_name || set.username || info.userID}${collections.length ? '' : ` (no "${COLLECTION_NAME}" collection yet)`}`);
+	return { ok: true, token, status: set.status, name: set.display_name || set.username || String(info.userID) };
+}
+
+async function personFor(ctx: Ctx, body: Record<string, unknown>): Promise<PersonRow | null> {
+	const db = ctx.env.DB;
+	if (typeof body.token === 'string' && /^[A-Za-z0-9_-]{20,64}$/.test(body.token)) return db.prepare('SELECT * FROM zotero_people WHERE stop_hash = ?').bind(await stopHash(body.token)).first<PersonRow>();
+	if (typeof body.key === 'string' && isKeyShape(body.key.trim())) return db.prepare('SELECT * FROM zotero_people WHERE key_hash = ?').bind(await keyHash(body.key.trim())).first<PersonRow>();
+	throw new ZoteroUserError('Paste your key, or open this page from the browser you started syncing in.');
+}
+
+export async function postStop(ctx: Ctx) {
+	const body = await readBody(ctx.request);
+	await limit(ctx);
+	const p = await personFor(ctx, body);
+	if (!p || !p.key_enc) return { ok: true, stopped: true, already: true };
+	await ctx.env.DB.prepare("UPDATE zotero_people SET status = 'stopped', stop_reason = 'stopped by the person', key_enc = NULL, key_hash = NULL, stop_hash = NULL, pending = NULL, updated_at = ? WHERE user_id = ?").bind(nowIso(), p.user_id).run();
+	await log(ctx.env.DB, p.user_id, 'stopped', 'pressed Stop syncing');
+	return { ok: true, stopped: true };
+}
+
+export async function postStatus(ctx: Ctx) {
+	const body = await readBody(ctx.request);
+	const p = await personFor(ctx, body);
+	if (!p) return { ok: true, status: 'unknown' };
+	const counts = ((await ctx.env.DB.prepare('SELECT state, COUNT(*) AS n FROM zotero_items WHERE user_id = ? GROUP BY state').bind(p.user_id).all<{ state: string; n: number }>()).results ?? []).reduce<Record<string, number>>((a, r) => ((a[r.state] = r.n), a), {});
+	return { ok: true, status: p.status, name: p.display_name || p.username, lastSync: p.last_ok_at, lastError: p.last_error, counts };
+}

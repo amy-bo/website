@@ -13,7 +13,7 @@ export default defineConfig({
 	image: { layout: 'constrained' },
 	integrations: [
 		// Listed before Starlight so it uses this one: keeps the registration-only pages out of the sitemap.
-		sitemap({ filter: (page) => !/\/events\/(confirm|manage|check-email)\/|\/admin\/|\/links\/edit\//.test(page) }),
+		sitemap({ filter: (page) => !/\/events\/(confirm|manage|check-email)\/|\/admin\/|\/links\/edit\/|\/zotero\//.test(page) }),
 		starlight({
 			title: 'AMYBO',
 			locales: { root: { label: 'English', lang: 'en-GB' } },

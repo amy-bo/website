@@ -2,6 +2,10 @@
 
 Done work on amybo.org, newest first. Open work is in [TODO.md](TODO.md).
 
+## 2026-12-09
+
+- [x] **Zotero sync of closed-access papers (amybo.org/zotero/sync), not deployed** — Martin: "this needs to be a one-time thing, people shouldn't have to remember to drag across their papers, it should just sync automatically until they tell it to stop syncing automatically." An unlisted sign-up page checks a pasted read-only Zotero key, finds the person's "AMYBO closed" collection and lists what would sync; the cron Worker then copies details, notes and highlights (never files) into the AMYBO group, tagged Closed Access, linked by `owl:sameAs` so nothing is duplicated, until Stop or the key is deleted. 28 unit tests on a recorded fixture; a read-only dry run on Martin's real library found all 50 papers already linked and up to date (0 writes). See README "Zotero sync".
+
 ## 2026-12-04
 
 - [x] **Remote access: "Getting your access ready…" after signing up, and a higher wrong-code limit for a lecture room** — on the live site the first test address got no Cloudflare login code: it was asked for seconds after the sign-up wrote it into the Access policy, before Cloudflare applied it, and Access silently sends nothing to an address it does not yet allow. After a class-code sign-up the page now holds people on "Getting your access ready…" for 20 s (a countdown) before the bioreactor's sign-in, and the sign-in step says "No code within a minute? Press Send login code again." Wrong class codes from one address: 10 → 100 an hour (overall 200 → 500), so a room on one campus address cannot lock itself out; put back after the class (TODO.md). Tests: unit suite; browser checks for the wait step and the resend line in Chromium and WebKit.

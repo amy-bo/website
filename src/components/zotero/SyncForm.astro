@@ -1,0 +1,225 @@
+---
+// amybo.org/zotero/sync/: start (once) or stop the automatic copy of a person's "AMYBO closed" papers, details only,
+// into the AMYBO Zotero group. API: src/zotero/server.ts. Nothing is stored in the browser unless the person ticks
+// "Keep the Stop button on this browser" (one localStorage entry: the stop token, never the key).
+// The wording is a DRAFT for Martin's approval (9 Dec 2026).
+interface Props { contactHref: string }
+const { contactHref } = Astro.props;
+---
+<div class="zs not-content" id="zs-box" data-contact={contactHref}>
+	<div class="panel" id="zs-remembered" hidden tabindex="-1">
+		<p><strong id="zs-remembered-title">Your papers are syncing.</strong></p>
+		<p id="zs-remembered-detail"></p>
+		<p class="row"><button type="button" class="danger" id="zs-stop-token">Stop syncing</button> <button type="button" class="plain" id="zs-forget">Forget this browser</button></p>
+	</div>
+
+	<form class="step" id="zs-form" novalidate>
+		<noscript><p class="help">This page needs JavaScript. Please turn it on, or <a href={contactHref}>contact us</a>.</p></noscript>
+		<div class="field">
+			<label for="zs-key">Your read-only Zotero key</label>
+			<input id="zs-key" name="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="40" required aria-describedby="zs-key-help" />
+			<p class="help" id="zs-key-help">24 letters and numbers, from <a href="https://www.zotero.org/settings/keys/new" target="_blank" rel="noopener">zotero.org/settings/keys/new</a>. <button type="button" class="link" id="zs-show" aria-pressed="false">Show key</button></p>
+		</div>
+		<p class="row"><button type="submit" class="submit" id="zs-check" disabled>Check my key</button></p>
+		<div id="zs-result" role="status" aria-live="polite" tabindex="-1"></div>
+	</form>
+
+	<div class="panel" id="zs-preview" hidden tabindex="-1">
+		<p><strong id="zs-preview-title"></strong></p>
+		<div id="zs-preview-body"></div>
+		<ul class="what">
+			<li><strong>Goes to the group:</strong> each paper's details (title, authors, journal, year, abstract, DOI and the rest), its tags, your notes on it, and your PDF highlights and comments as one note. Each gets the tag <em>Closed Access</em>.</li>
+			<li><strong>Never goes:</strong> PDFs, snapshots or any other file. They stay in your library.</li>
+			<li><strong>From now on:</strong> add a paper to AMYBO closed and it appears in the group within about an hour. Change your notes and the group copy follows. Take a paper out of AMYBO closed and its group copy stays, but stops updating.</li>
+		</ul>
+		<label class="choice"><input type="checkbox" id="zs-remember" /> <span>Keep the Stop button on this browser (stored on this browser only, not your key).</span></label>
+		<p class="row"><button type="button" class="submit" id="zs-start">Start syncing</button></p>
+		<p class="help" id="zs-start-error" role="alert"></p>
+	</div>
+
+	<div class="panel" id="zs-done" hidden tabindex="-1" role="status">
+		<p><strong>Done. Your AMYBO closed papers will sync automatically, starting within a few minutes.</strong> You don't need to come back here.</p>
+		<p id="zs-done-link"></p>
+	</div>
+
+	<section class="stop" aria-labelledby="zs-stop-h">
+		<h2 id="zs-stop-h">Stop syncing</h2>
+		<p>Either of these stops it straight away. What is already in the group stays there.</p>
+		<ul>
+			<li>Delete the key at <a href="https://www.zotero.org/settings/keys" target="_blank" rel="noopener">zotero.org/settings/keys</a>. We can then read nothing at all.</li>
+			<li>Or paste the key above and press <button type="button" class="plain small" id="zs-stop-key">Stop syncing</button>. We delete our copy of it.</li>
+		</ul>
+		<p class="help" id="zs-stop-result" role="status" aria-live="polite"></p>
+	</section>
+</div>
+
+<script>
+	const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+	const STORE = 'amybo_zotero_stop';
+	const keyInput = $<HTMLInputElement>('zs-key');
+	const result = $('zs-result');
+	const check = $<HTMLButtonElement>('zs-check');
+	const preview = $('zs-preview');
+	check.disabled = false;
+	type Paper = { title: string; who: string; year: string; doi: string; status: string };
+	type Check = { ok: boolean; error?: string; user?: { id: number; name: string }; syncing?: boolean; access?: { ok: boolean; problems: string[]; extras: string[] }; collection?: null | { name: string; others: number; papers: Paper[]; total: number; truncated: boolean } };
+
+	const post = async <T,>(path: string, body: unknown): Promise<T> => {
+		const res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+		let data: { ok?: boolean; error?: string } = {};
+		try { data = await res.json(); } catch {}
+		if (!data.ok) throw new Error(data.error || 'That did not work. Please try again.');
+		return data as T;
+	};
+	const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+	const list = (items: string[]) => `<ul>${items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>`;
+	const tokenFromUrl = new URLSearchParams(location.search).get('stop');
+	const stored = () => { try { return localStorage.getItem(STORE); } catch { return null; } };
+
+	$('zs-show').addEventListener('click', (e) => {
+		const show = keyInput.type === 'password';
+		keyInput.type = show ? 'text' : 'password';
+		(e.currentTarget as HTMLElement).textContent = show ? 'Hide key' : 'Show key';
+		(e.currentTarget as HTMLElement).setAttribute('aria-pressed', String(show));
+	});
+
+	async function showRemembered(token: string) {
+		try {
+			const s = await post<{ status: string; name?: string; lastSync?: string; lastError?: string; counts?: Record<string, number> }>('/api/zotero/status', { token });
+			if (s.status === 'unknown' || s.status === 'stopped') { try { localStorage.removeItem(STORE); } catch {} if (tokenFromUrl) $('zs-stop-result').textContent = 'Syncing is already stopped.'; return; }
+			const c = s.counts ?? {};
+			$('zs-remembered-title').textContent = s.status === 'revoked' ? 'Syncing has stopped: Zotero no longer accepts your key.' : s.status === 'no-collection' ? 'Syncing is on, but there is no AMYBO closed collection yet.' : `${s.name ? `${s.name}, your` : 'Your'} papers are syncing.`;
+			$('zs-remembered-detail').textContent = [
+				c.synced ? `${c.synced} in the group.` : '',
+				c.removed ? `${c.removed} taken out of AMYBO closed (their group copies stay).` : '',
+				c.skipped ? `${c.skipped} left alone (already in the group, or a file on its own).` : '',
+				s.lastSync ? `Last checked ${new Date(s.lastSync).toLocaleString()}.` : 'Not checked yet: within a few minutes.',
+			].filter(Boolean).join(' ');
+			$('zs-stop-token').hidden = s.status === 'revoked';
+			$('zs-remembered').hidden = false;
+		} catch {}
+	}
+	const remembered = tokenFromUrl || stored();
+	if (remembered) showRemembered(remembered);
+
+	$('zs-stop-token').addEventListener('click', async () => {
+		const token = tokenFromUrl || stored();
+		if (!token) return;
+		try {
+			await post('/api/zotero/stop', { token });
+			try { localStorage.removeItem(STORE); } catch {}
+			$('zs-remembered-title').textContent = 'Stopped. Nothing more will sync, and we have deleted our copy of your key.';
+			$('zs-remembered-detail').textContent = 'What is already in the group stays. You can also delete the key at zotero.org/settings/keys.';
+			$('zs-stop-token').hidden = true;
+		} catch (e) { $('zs-remembered-detail').textContent = (e as Error).message; }
+	});
+	$('zs-forget').addEventListener('click', () => { try { localStorage.removeItem(STORE); } catch {} $('zs-remembered').hidden = true; });
+
+	$('zs-stop-key').addEventListener('click', async () => {
+		const out = $('zs-stop-result');
+		const key = keyInput.value.trim();
+		if (!key) { out.textContent = 'Paste your key in the box at the top first.'; keyInput.focus(); return; }
+		try {
+			const r = await post<{ already?: boolean }>('/api/zotero/stop', { key });
+			try { localStorage.removeItem(STORE); } catch {}
+			out.textContent = r.already ? 'That key was not syncing anything.' : 'Stopped. We have deleted our copy of your key; what is already in the group stays.';
+		} catch (e) { out.textContent = (e as Error).message; }
+	});
+
+	$<HTMLFormElement>('zs-form').addEventListener('submit', async (e) => {
+		e.preventDefault();
+		result.textContent = '';
+		result.classList.remove('error');
+		preview.hidden = true;
+		const key = keyInput.value.trim();
+		if (!/^[A-Za-z0-9]{24}$/.test(key)) { result.textContent = 'A Zotero key is 24 letters and numbers. Copy it again from zotero.org.'; result.classList.add('error'); keyInput.focus(); return; }
+		check.disabled = true;
+		check.textContent = 'Checking…';
+		try {
+			const d = await post<Check>('/api/zotero/check', { key });
+			const a = d.access!;
+			if (!a.ok) {
+				result.innerHTML = `<p><strong>This key won't do yet, ${esc(d.user!.name)}.</strong></p>${list(a.problems)}<p>Easiest: make a new key at <a href="https://www.zotero.org/settings/keys/new" target="_blank" rel="noopener">zotero.org/settings/keys/new</a> with only <em>Allow library access</em> and <em>Allow notes access</em> ticked, then paste that one.</p>`;
+				result.classList.add('error');
+				result.focus();
+				return;
+			}
+			const c = d.collection;
+			$('zs-preview-title').textContent = c
+				? `${d.user!.name}: ${c.total}${c.truncated ? '+' : ''} paper${c.total === 1 ? '' : 's'} in ${c.name}${d.syncing ? ' (already syncing: starting again just replaces the key)' : ''}`
+				: `${d.user!.name}: your key is fine, but there is no AMYBO closed collection yet`;
+			const extras = a.extras.length ? `<p class="help">${a.extras.map(esc).join(' ')}</p>` : '';
+			$('zs-preview-body').innerHTML = c
+				? `${extras}${c.others ? `<p class="help">You have ${c.others + 1} collections called AMYBO closed: the top-level one is used.</p>` : ''}<div class="scroll"><table><thead><tr><th scope="col">Paper</th><th scope="col">What happens</th></tr></thead><tbody>${c.papers.map((p) => `<tr><td>${esc(p.title)}${p.who || p.year ? `<br><span class="help">${esc([p.who, p.year].filter(Boolean).join(', '))}</span>` : ''}</td><td>${esc(p.status)}</td></tr>`).join('') || '<tr><td colspan="2">None yet. Papers you add later sync too.</td></tr>'}</tbody></table></div>`
+				: `${extras}<p>In Zotero, make a collection called <strong>AMYBO closed</strong> in My Library and put your closed-access AMYBO papers in it, with their PDFs as usual. You can start syncing now and add them after, or add them first and press Check again to see the list.</p>`;
+			preview.hidden = false;
+			preview.focus();
+		} catch (err) {
+			result.textContent = (err as Error).message;
+			result.classList.add('error');
+			result.focus();
+		} finally {
+			check.disabled = false;
+			check.textContent = 'Check my key';
+		}
+	});
+
+	$('zs-start').addEventListener('click', async () => {
+		const err = $('zs-start-error');
+		err.textContent = '';
+		const btn = $<HTMLButtonElement>('zs-start');
+		btn.disabled = true;
+		try {
+			const r = await post<{ token: string }>('/api/zotero/start', { key: keyInput.value.trim() });
+			if ($<HTMLInputElement>('zs-remember').checked) { try { localStorage.setItem(STORE, r.token); } catch {} }
+			const link = `${location.origin}/zotero/sync/?stop=${encodeURIComponent(r.token)}`;
+			$('zs-done-link').innerHTML = `To stop later from any browser, bookmark this link: <a href="${esc(link)}">your Stop link</a>. Or just delete the key at zotero.org/settings/keys.`;
+			preview.hidden = true;
+			$('zs-form').hidden = true;
+			keyInput.value = '';
+			$('zs-done').hidden = false;
+			$('zs-done').focus();
+		} catch (e) {
+			err.textContent = (e as Error).message;
+			btn.disabled = false;
+		}
+	});
+</script>
+
+<style>
+	.zs { max-width: 40rem; margin-block: 1.25rem; display: grid; gap: 1rem; }
+	.zs :global([hidden]) { display: none !important; }
+	.step { display: grid; gap: 0.8rem; }
+	.field { display: grid; gap: 0.3rem; }
+	.field label { font-weight: 600; }
+	input[type='text'], input[type='password'] {
+		padding: 0.6rem; border: 1px solid var(--sl-color-gray-3, #8b8f98); border-radius: 0.3rem; background: var(--sl-color-bg, Canvas); color: var(--sl-color-text, CanvasText);
+		font-family: ui-monospace, Menlo, monospace; font-size: 1rem; width: 100%; box-sizing: border-box;
+	}
+	.help { font-size: var(--sl-text-sm, 0.875rem); color: #4b5563; color: light-dark(#4b5563, #b0b5bd); margin: 0; }
+	:global([data-theme]) .zs .help { color: var(--sl-color-gray-2); }
+	.submit { justify-self: start; background: #0069a0; color: #fff; border: 2px solid transparent; border-radius: 999px; padding: 0.7rem 1.6rem; font-weight: 700; font-size: 1rem; cursor: pointer; }
+	.submit:disabled { opacity: 0.6; cursor: wait; }
+	.plain, .danger { background: transparent; color: var(--sl-color-text-accent, #0069a0); border: 2px solid currentColor; border-radius: 999px; padding: 0.5rem 1.1rem; font: inherit; font-weight: 600; cursor: pointer; }
+	.danger { color: #b3261e; color: light-dark(#b3261e, #ff8a80); }
+	.small { padding: 0.15rem 0.7rem; }
+	.link { background: none; border: 0; padding: 0; color: var(--sl-color-text-accent, #0069a0); text-decoration: underline; font: inherit; cursor: pointer; }
+	.panel { padding: 1rem; border: 2px solid var(--sl-color-accent, #0069a0); border-radius: 0.5rem; display: grid; gap: 0.7rem; }
+	.panel p, .panel ul { margin: 0; }
+	.row { display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center; margin: 0; }
+	.choice { display: flex; gap: 0.6rem; align-items: flex-start; }
+	.choice input { margin-top: 0.3rem; width: 1.1rem; height: 1.1rem; flex: none; }
+	.what { padding-inline-start: 1.2rem; display: grid; gap: 0.4rem; }
+	/* The list is made by the script, so its elements carry no Astro scope: :global, under #zs-preview-body. */
+	#zs-preview-body :global(.scroll) { max-height: 22rem; overflow: auto; border: 1px solid var(--sl-color-gray-5, #d1d5db); border-radius: 0.3rem; }
+	#zs-preview-body :global(table) { width: 100%; border-collapse: collapse; font-size: var(--sl-text-sm, 0.9rem); margin: 0; }
+	#zs-preview-body :global(th), #zs-preview-body :global(td) { text-align: start; vertical-align: top; padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--sl-color-gray-5, #e5e7eb); }
+	#zs-preview-body :global(th) { position: sticky; top: 0; background: var(--sl-color-bg, Canvas); }
+	#zs-preview-body :global(.help) { font-size: var(--sl-text-sm, 0.875rem); color: light-dark(#4b5563, #b0b5bd); margin: 0; }
+	#zs-preview-body :global(p) { margin: 0 0 0.5rem; }
+	#zs-result.error { color: #b3261e; color: light-dark(#b3261e, #ff8a80); }
+	#zs-result :global(ul) { margin: 0.4rem 0; }
+	#zs-start-error { color: #b3261e; color: light-dark(#b3261e, #ff8a80); font-weight: 600; }
+	.stop h2 { font-size: 1.2rem; margin: 0.5rem 0 0.3rem; }
+	.stop ul { padding-inline-start: 1.2rem; display: grid; gap: 0.4rem; }
+</style>

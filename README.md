@@ -128,6 +128,35 @@ People apply at [amybo.org/remote](https://amybo.org/remote/) (amy.bo/remote red
 - **Data:** tables `remote_experiments`, `remote_applications`, `remote_experiment_records`, `remote_actions`, `remote_class_codes`, `remote_join_attempts` and `remote_presence` (migrations `0014` to `0017`; `0015_remote_end_experiment.sql` which renames the first experiment to Martin's "AEP remote users" at `remote.amybo.org`). Besides ending, the cron Worker deletes unconfirmed applications after 3 days, and applications linked to no experiment after 180. See the [privacy notice](https://amybo.org/privacy/#remote-access-to-electropioreactors).
 - **Code and tests:** `src/remote/` (`core.ts` rules, `access.ts` Cloudflare API, `server.ts` handlers, emails and deletion), routes in `functions/api/remote/`, `functions/api/admin/remote.ts` and `functions/admin/remote/`, pages in `src/content/docs/remote/` with `src/components/remote/`. `node --test tests/remote.test.mjs` runs the real code on node:sqlite with every migration, the dev outbox and a fake Cloudflare API. `npm run build:test && npm run test:remote` drives the pages in Chromium and WebKit at iPhone size against `wrangler pages dev` and a stand-in for Cloudflare's API (needs playwright-core: set `PLAYWRIGHT_CORE` to an install if it is not in `node_modules`).
 
+## Zotero sync of closed-access papers (amybo.org/zotero/sync)
+
+A one-time sign-up: a member pastes a **read-only** Zotero key (own library + notes, no write, no files), and from then on
+the cron Worker copies every paper in their My Library collection **AMYBO closed** into the AMYBO group library
+(`ZOTERO_GROUP_ID`, 6719845) until they press Stop on that page or delete the key at zotero.org.
+
+- **What goes:** item fields, creators, abstract, DOI, tags, child notes, and PDF highlights and comments as one child
+  note. Every copy gets the tag `Closed Access`. **Never** files or attachments (not read, never sent).
+- **No duplicates:** an existing group copy is found by the earlier mapping, by `owl:sameAs` on the My Library item (what a
+  drag leaves, as on Martin's first 50), or by `owl:sameAs` on the group item (what this sync writes, so Zotero desktop
+  treats them as linked items and a later drag by hand makes no second copy). The same DOI or title without a link is
+  reported and left alone.
+- **Incremental:** each person's library is checked every `ZOTERO_SYNC_MINUTES` (60) with Zotero's `since` versions;
+  nothing changed costs one request (304). A first big sync carries on every 5 minutes within `ZOTERO_MAX_REQUESTS`
+  (default 35 a run on the Workers free plan, 500 with `PAID_PLAN=true`). Backoff and Retry-After are obeyed; writes carry
+  `If-Unmodified-Since-Version` (and `Zotero-Write-Token` on creates).
+- **Removed from the collection:** the group copy stays and is no longer updated (logged). A copy deleted in the group is
+  not made again. This code never deletes anything in the group.
+- **Stopping:** Stop (stop token or the key) deletes the stored key at once. A key that Zotero refuses (403) marks the
+  person `revoked`, drops their key and emails `NOTIFY_EMAIL`.
+- **Keys at rest:** AES-256-GCM under `ZOTERO_KEY_SECRET` (a secret on the Pages project and the cron Worker, same value).
+  The group write key `ZOTERO_GROUP_KEY` is a secret on the cron Worker only. Without both, the cron does nothing.
+
+Code: `src/zotero/` (`core.ts` mapping and matching, `api.ts` Zotero client, `sync.ts` the scheduled run, `server.ts` the
+page's API), `functions/api/zotero/`, `src/components/zotero/SyncForm.astro`, `src/content/docs/zotero/sync.mdx`, tables in
+`eventsandeye/migrations/0018_zotero_sync.sql`. Tests: `tests/zotero.test.mjs` against an in-memory Zotero
+(`tests/helpers/zotero-fake.mjs`) loaded with a recorded, sanitised fixture. A read-only dry run against real libraries:
+`node scripts/zotero-dry-run.mjs --hdr <file with "Zotero-API-Key: ...">` (every non-GET is refused before it leaves).
+
 ## Deploying from GitHub (the quick route)
 
 `.github/workflows/deploy.yml` deploys from GitHub Actions on every push, so nothing has to run on a laptop. It has three jobs:

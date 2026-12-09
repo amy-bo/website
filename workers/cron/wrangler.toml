@@ -16,6 +16,9 @@ ORG_NAME = "AMYBO"
 ORG_FOOTER = "AMYBO is a non-profit trading name of andeye Ltd, registered in Scotland, company number SC665704."
 PRIVACY_URL = "/privacy/"
 EVENTSANDEYE_URL = "https://github.com/andeyePro/eventsandeye"
+# Zotero sync (src/zotero/): the AMYBO group library papers are copied into, and how often each person is checked.
+ZOTERO_GROUP_ID = "6719845"
+ZOTERO_SYNC_MINUTES = "60"
 
 [[d1_databases]]
 binding = "DB"
@@ -25,5 +28,7 @@ migrations_dir = "../../eventsandeye/migrations"
 
 # Secrets (set with `npx wrangler secret put <NAME> --config workers/cron/wrangler.toml`):
 #   RESEND_API_KEY, TOKEN_SECRET (must match the Pages project's value)
+# Zotero sync, optional (nothing syncs without both): ZOTERO_GROUP_KEY (a Zotero key with write access to the AMYBO
+# group) and ZOTERO_KEY_SECRET (32+ random characters, the same value as on the Pages project).
 # Optional: CF_ACCESS_API_TOKEN and CF_ACCOUNT_ID (as on the Pages project), so people are taken off a Pi's Access policy
 # when their course ends, without anyone opening the admin page.
