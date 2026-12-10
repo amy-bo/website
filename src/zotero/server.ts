@@ -71,7 +71,7 @@ function readKey(body: Record<string, unknown>): string {
 
 /** What /groups/<id> says about a person's own group: its name, and warnings if it is public or not theirs alone. */
 export interface GroupInfo { id: number; name: string; warnings: string[] }
-async function groupInfo(client: ZoteroClient, id: string, userId: number, key: string): Promise<GroupInfo> {
+export async function groupInfo(client: ZoteroClient, id: string, userId: number, key: string): Promise<GroupInfo> {
 	const g = (await client.get<{ data?: { name?: string; type?: string; owner?: number; members?: number[]; admins?: number[] } }>(`/groups/${id}`, key)).data?.data ?? {};
 	const warnings: string[] = [];
 	if (g.type && g.type !== 'Private') warnings.push(`"${g.name ?? 'This group'}" is public: anyone can see its papers' details on zotero.org. Making it private is safer: in the group's settings on zotero.org, set Group Type to Private Membership.`);
