@@ -128,6 +128,84 @@ People apply at [amybo.org/remote](https://amybo.org/remote/) (amy.bo/remote red
 - **Data:** tables `remote_experiments`, `remote_applications`, `remote_experiment_records`, `remote_actions`, `remote_class_codes`, `remote_join_attempts` and `remote_presence` (migrations `0014` to `0017`; `0015_remote_end_experiment.sql` which renames the first experiment to Martin's "AEP remote users" at `remote.amybo.org`). Besides ending, the cron Worker deletes unconfirmed applications after 3 days, and applications linked to no experiment after 180. See the [privacy notice](https://amybo.org/privacy/#remote-access-to-electropioreactors).
 - **Code and tests:** `src/remote/` (`core.ts` rules, `access.ts` Cloudflare API, `server.ts` handlers, emails and deletion), routes in `functions/api/remote/`, `functions/api/admin/remote.ts` and `functions/admin/remote/`, pages in `src/content/docs/remote/` with `src/components/remote/`. `node --test tests/remote.test.mjs` runs the real code on node:sqlite with every migration, the dev outbox and a fake Cloudflare API. `npm run build:test && npm run test:remote` drives the pages in Chromium and WebKit at iPhone size against `wrangler pages dev` and a stand-in for Cloudflare's API (needs playwright-core: set `PLAYWRIGHT_CORE` to an install if it is not in `node_modules`).
 
+## Zotero sync of closed-access papers (amybo.org/zotero/sync)
+
+A one-time sign-up: a member pastes a **read-only** Zotero key (own library + notes, no write, no files), and from then on
+every paper in their My Library collection **AMYBO closed** into the AMYBO group library
+(`ZOTERO_GROUP_ID`, 6719845), within about 5 minutes while they are adding papers, within the hour otherwise (6 hours after a
+quiet week), until they press Stop on that page or delete the key at zotero.org.
+
+- **Folders:** papers in AMYBO closed and in every folder inside it, at any depth (`src/zotero/folders.ts`). A paper's
+  path under AMYBO closed (e.g. Fermentation › Yeast) is matched to the group's folders: names compared ignoring case,
+  accents, surrounding spaces and punctuation, with "&" as "and" and a trailing plural "s" dropped; first the whole path
+  from the group's top, then the deepest folder's name if exactly one group folder anywhere has it, then the same two
+  tests for each ancestor, nearest first. A paper in several folders goes in each match. With no match it goes in one
+  folder, `ZOTERO_INCOMING_COLLECTION` ("Incoming closed access"), found by name or made once: the only group folder this
+  code ever makes. Each path without a full match is emailed to `NOTIFY_EMAIL` once (with its paper count; also in the
+  cron log, `zotero_log` and the person's status on the sync page), and again once when the group gets a folder that
+  matches it; papers already in Incoming are not moved. Folders are set when the copy is made and, when the person moves
+  the paper (its folders changed, `zotero_items.folders`, migration `0021`), the newly matching folder is added. Nothing
+  is ever taken out of a group folder, and a copy already filed in the group does not also go into Incoming. Papers
+  directly in AMYBO closed go to `ZOTERO_GROUP_COLLECTION` if set, else stay unfiled. A 304 reads no folders. Changes are found with one
+  `items?since=` request for the whole library (plus `deleted?since=`), filtered to the folders under AMYBO closed;
+  only the first look (or a folder new under it) lists folders one by one, saved as it goes so it can span runs.
+- **Limits per run:** `ZOTERO_MAX_REQUESTS` Zotero requests (one person gets at most 60% of what is left while others
+  wait) and `ZOTERO_MAX_D1` D1 queries (default 700, inside Workers Paid's 1,000). A paper failing 5 checks in a row is
+  given up on (state `failed`, admin emailed once) until the person changes it.
+- **What goes:** item fields, creators, abstract, DOI, tags, child notes, and PDF highlights and comments as one child
+  note. Every copy gets the tag `Closed Access`. **Never** files or attachments (not read, never sent).
+- **No duplicates:** an existing group copy is found by the earlier mapping, by `owl:sameAs` on the My Library item (what a
+  drag leaves, as on Martin's first 50), or by `owl:sameAs` on the group item (what this sync writes, so Zotero desktop
+  treats them as linked items and a later drag by hand makes no second copy). The same DOI or title without a link is
+  reported and left alone.
+- **Adaptive polling (the default):** the cron Worker runs every 5 minutes and checks a person every
+  `ZOTERO_ACTIVE_MINUTES` (5) while their library has changed within the last `ZOTERO_ACTIVE_WINDOW_MINUTES` (60), and
+  every `ZOTERO_IDLE_MINUTES` (60) otherwise, and every `ZOTERO_DORMANT_MINUTES` (360) once there has been no activity
+  for `ZOTERO_DORMANT_AFTER_DAYS` (7; before any change is seen, the sign-up counts as activity). A change is a check Zotero answers 200 (the library version went up); it is
+  recorded in `zotero_people.last_change_at` (migration `0019`), so each change starts the hour again. A check with
+  nothing changed is one request answered 304 and reads no item rows from D1. At most 20 people and
+  `ZOTERO_MAX_REQUESTS` a run, people with recent changes first, then the longest overdue.
+- **"Open Zotero" link (wake):** Start syncing also answers a wake token and the collection key, shown as a
+  bookmarkable link and button, "Zotero" (the line above it says new papers are shared within about 5 minutes):
+  `/zotero/sync/#wake=<token>&c=<collection key>` (`src/zotero/wake-link.ts`; in the fragment, so neither reaches a
+  server log). Opening it calls `POST /api/zotero/wake`, then sends the person on to
+  `https://www.zotero.org/mylibrary/collections/<collection key>` (or `https://www.zotero.org/mylibrary` without one),
+  whether the wake worked, was limited, failed or took over 3 s. The wake makes that one person due at once and active
+  (`last_change_at` = now), so the next cron run, within 5 minutes, checks them first and then every 5 minutes for the
+  hour, from any tier. The token is 24 random bytes, stored only as a hash (`wake_hash`, migration `0020`), can do
+  nothing else (not stop, not read status), is replaced on a new Start and deleted on Stop; the answer names nobody. At
+  most one wake a minute per person (`woken_at`), plus the per-address limit. The check runs in the cron Worker, which
+  alone holds the group key, so a wake is "within 5 minutes", not instant.
+- **Push (off by default):** the `ZoteroStream` Durable Object (`workers/cron/stream.ts`, logic in `src/zotero/stream.ts`, SQLite-backed as
+  the Workers Free plan requires) keeps one WebSocket to Zotero's [streaming API](https://www.zotero.org/support/dev/web_api/v3/streaming_api)
+  with each person's key subscribed to their own library only. A `topicUpdated` runs that person's sync 30 s after the last
+  change of a burst (at most 3 minutes after the first). A key Zotero refuses closes the whole connection (code 4403), so
+  keys are subscribed one at a time; the refused person is synced at once (a 403 there revokes them as below) and left out
+  of the next connection. A watchdog alarm every minute runs due syncs, reconnects with backoff, picks up sign-ups and
+  stops from D1, and every 2 minutes re-sends one subscription to prove the line is alive (a line left quiet for 10 minutes was found dead
+  in testing). Keys are held in memory only.
+  Only with `ZOTERO_PUSH = "true"` does the cron start the object; with `"false"` (the default since 10 Dec 2026) it is
+  never addressed, so never created. The class and its migration stay declared, so it can be turned on later.
+- **Incremental:** a sync reads only what changed, with Zotero's `since` versions; nothing changed costs one request
+  (304). With push on, set `ZOTERO_SYNC_MINUTES = "1440"` too: one fixed interval for everyone, so the cron's check
+  becomes a daily backup for anything the stream missed. A D1 run lock keeps a push and the cron from syncing at once.
+  `ZOTERO_DRY_RUN = "true"` reads everything and refuses every write before it leaves, for a first look. A first big sync carries on every 5 minutes within `ZOTERO_MAX_REQUESTS`
+  (default 35 a run on the Workers free plan, 500 with `PAID_PLAN=true`). Backoff and Retry-After are obeyed; writes carry
+  `If-Unmodified-Since-Version` (and `Zotero-Write-Token` on creates).
+- **Removed from the collection:** the group copy stays and is no longer updated (logged). A copy deleted in the group is
+  not made again. This code never deletes anything in the group.
+- **Stopping:** Stop (stop token or the key) deletes the stored key at once. A key that Zotero refuses (403) marks the
+  person `revoked`, drops their key and emails `NOTIFY_EMAIL`.
+- **Keys at rest:** AES-256-GCM under `ZOTERO_KEY_SECRET` (a secret on the Pages project and the cron Worker, same value).
+  The group write key `ZOTERO_GROUP_KEY` is a secret on the cron Worker only. Without both, the cron does nothing.
+
+Code: `src/zotero/` (`core.ts` mapping and matching, `api.ts` Zotero client, `sync.ts` the sync run, `stream.ts` the push,
+`server.ts` the page's API), `workers/cron/stream.ts`, `functions/api/zotero/`, `src/components/zotero/SyncForm.astro`, `src/content/docs/zotero/sync.mdx`, tables in
+`eventsandeye/migrations/0018_zotero_sync.sql` and `0019_zotero_adaptive.sql`. Tests: `tests/zotero.test.mjs` against an in-memory Zotero
+(`tests/helpers/zotero-fake.mjs`) loaded with a recorded, sanitised fixture; `tests/zotero-stream.test.mjs` drives the push with a stand-in for
+stream.zotero.org that behaves as the real one does. A read-only dry run against real libraries:
+`node scripts/zotero-dry-run.mjs --hdr <file with "Zotero-API-Key: ...">` (every non-GET is refused before it leaves).
+
 ## Deploying from GitHub (the quick route)
 
 `.github/workflows/deploy.yml` deploys from GitHub Actions on every push, so nothing has to run on a laptop. It has three jobs:

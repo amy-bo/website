@@ -1,0 +1,1083 @@
+{
+ "note": "Recorded read-only from the Zotero API on 9 Dec 2026 (a My Library \"AMYBO closed\" collection and the AMYBO group, 6719845), then sanitised: the user id is 1111111 and note text is replaced. See tests/zotero.test.mjs.",
+ "userId": 1111111,
+ "groupId": 6719845,
+ "collection": {
+  "key": "4NKIVFNP",
+  "data": {
+   "name": "AMYBO closed",
+   "parentCollection": false
+  }
+ },
+ "userVersion": 7437,
+ "groupVersion": 1634,
+ "user": [
+  {
+   "key": "5HWMRI4T",
+   "version": 7383,
+   "data": {
+    "key": "5HWMRI4T",
+    "version": 7383,
+    "itemType": "journalArticle",
+    "title": "The energy efficiency of carbon dioxide fixation by a hydrogen-oxidizing bacterium",
+    "creators": [
+     {
+      "creatorType": "author",
+      "firstName": "Jian",
+      "lastName": "Yu"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Allexa",
+      "lastName": "Dow"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Sricanth",
+      "lastName": "Pingali"
+     }
+    ],
+    "abstractNote": "Fixing carbon dioxide (CO2) with solar hydrogen (H2) is a novel alternative to conventional photosynthesis of plants and microalgae. The energy efficiency of CO2 fixation by a hydrogen-oxidizing bacterium was investigated in a closed reactor system. The molar ratio of consumed H2 and CO2 was measured under mass transfer limitation in atmospheres of sufficient H2, low CO2, and a broad range of O2. The energy efficiency, ranging from 10% to 60%, was primarily affected by the oxygen concentration (6–30 mol%). The research revealed a clear trend that a low oxygen concentration gave high energy efficiency, but slow gas consumption. A high energy efficiency of 50% was measured under a moderate oxygen concentration (10 mol%). Based on 10% solar hydrogen efficiency, a 5% overall efficiency from solar energy to biomass can therefore be achieved.",
+    "publicationTitle": "International Journal of Hydrogen Energy",
+    "publisher": "",
+    "place": "",
+    "date": "2013-07-17",
+    "volume": "38",
+    "issue": "21",
+    "section": "",
+    "partNumber": "",
+    "partTitle": "",
+    "pages": "8683-8690",
+    "series": "",
+    "seriesTitle": "",
+    "seriesText": "",
+    "journalAbbreviation": "International Journal of Hydrogen Energy",
+    "DOI": "10.1016/j.ijhydene.2013.04.153",
+    "citationKey": "yuEnergyEfficiencyCarbon2013",
+    "url": "https://www.sciencedirect.com/science/article/pii/S0360319913011312",
+    "accessDate": "2025-06-11T23:54:57Z",
+    "PMID": "",
+    "PMCID": "",
+    "ISSN": "0360-3199",
+    "archive": "",
+    "archiveLocation": "",
+    "shortTitle": "",
+    "language": "",
+    "libraryCatalog": "ScienceDirect",
+    "callNumber": "",
+    "rights": "",
+    "extra": "Keywords: Carbon dioxide fixation; Energy efficiency; Hydrogen-oxidizing bacteria; Microbial gas culture; Photosynthesis; Solar hydrogen",
+    "tags": [
+     {
+      "tag": "Closed Access"
+     }
+    ],
+    "collections": [
+     "4NKIVFNP"
+    ],
+    "relations": {
+     "owl:sameAs": "http://zotero.org/groups/6719845/items/UINKZST5"
+    },
+    "dateAdded": "2026-12-03T02:59:45Z",
+    "dateModified": "2026-12-03T02:59:45Z"
+   }
+  },
+  {
+   "key": "2QBKEPAD",
+   "version": 7389,
+   "data": {
+    "key": "2QBKEPAD",
+    "version": 7389,
+    "parentItem": "5HWMRI4T",
+    "itemType": "attachment",
+    "linkMode": "imported_url",
+    "title": "ScienceDirect Snapshot",
+    "accessDate": "2025-06-11T23:55:01Z",
+    "url": "https://www.sciencedirect.com/science/article/abs/pii/S0360319913011312",
+    "note": "",
+    "contentType": "text/html",
+    "charset": "utf-8",
+    "filename": "S0360319913011312.html",
+    "md5": "170bc14378bbde914576bc0eb8802999",
+    "mtime": 1749686101940,
+    "tags": [],
+    "relations": {
+     "owl:sameAs": "http://zotero.org/groups/6719845/items/VQUM2ZN2"
+    },
+    "dateAdded": "2026-12-03T02:59:45Z",
+    "dateModified": "2026-12-03T02:59:45Z"
+   }
+  },
+  {
+   "key": "DYKYZ59Q",
+   "version": 7386,
+   "data": {
+    "key": "DYKYZ59Q",
+    "version": 7386,
+    "parentItem": "5HWMRI4T",
+    "itemType": "note",
+    "note": "<div data-schema-version=\"9\"><p>Example note (the recorded text is not kept in the fixture).</p></div>",
+    "tags": [],
+    "relations": {
+     "owl:sameAs": "http://zotero.org/groups/6719845/items/CI68CJGX"
+    },
+    "dateAdded": "2026-12-03T02:59:45Z",
+    "dateModified": "2026-12-03T02:59:45Z"
+   }
+  },
+  {
+   "key": "BS5JVWU2",
+   "version": 7385,
+   "data": {
+    "key": "BS5JVWU2",
+    "version": 7385,
+    "parentItem": "5HWMRI4T",
+    "itemType": "attachment",
+    "linkMode": "linked_url",
+    "title": "ResearchGate Link",
+    "accessDate": "2025-06-11T23:55:16Z",
+    "url": "https://www.researchgate.net/publication/270978145_The_energy_efficiency_of_carbon_dioxide_fixation_by_a_hydrogen-oxidizing_bacterium",
+    "note": "",
+    "contentType": "",
+    "charset": "",
+    "tags": [],
+    "relations": {
+     "owl:sameAs": "http://zotero.org/groups/6719845/items/9PAJN9SM"
+    },
+    "dateAdded": "2026-12-03T02:59:45Z",
+    "dateModified": "2026-12-03T02:59:45Z"
+   }
+  },
+  {
+   "key": "UYRZF86C",
+   "version": 7372,
+   "data": {
+    "key": "UYRZF86C",
+    "version": 7372,
+    "itemType": "journalArticle",
+    "title": "Recent progress and challenges in microbial polyhydroxybutyrate (PHB) production from CO2 as a sustainable feedstock: A state-of-the-art review",
+    "creators": [
+     {
+      "creatorType": "author",
+      "firstName": "Jiye",
+      "lastName": "Lee"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Hyun June",
+      "lastName": "Park"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Myounghoon",
+      "lastName": "Moon"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Jin-Suk",
+      "lastName": "Lee"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Kyoungseon",
+      "lastName": "Min"
+     }
+    ],
+    "abstractNote": "The recalcitrance of petroleum-based plastics causes severe environmental problems and has accelerated research into production of biodegradable polymers from inexpensive and sustainable feedstocks. Various microorganisms are capable of producing Polyhydroxybutyrate (PHB), a representative biodegradable polymer, under nutrient-limited conditions, among which CO2-utilizing microorganisms are of primary interest. Herein, we discuss recent progress on bacterial strains including proteobacteria, purple non-sulfur bacteria, and cyanobacteria in terms of CO2-containing carbon sources, PHB-production capability, and genetic modification. In addition, this review introduces recent technical approaches used to improve PHB production from CO2 such as two-stage bioprocesses and bioelectrochemical systems. Challenges and future perspectives for the development of economically feasible PHB production are also discussed. Finally, this review might provide insights into the construction of a closed-carbon-loop to cope with climate change.",
+    "publicationTitle": "Bioresource Technology",
+    "publisher": "",
+    "place": "",
+    "date": "2021-11-01",
+    "volume": "339",
+    "issue": "",
+    "section": "",
+    "partNumber": "",
+    "partTitle": "",
+    "pages": "125616",
+    "series": "",
+    "seriesTitle": "",
+    "seriesText": "",
+    "journalAbbreviation": "Bioresource Technology",
+    "DOI": "10.1016/j.biortech.2021.125616",
+    "citationKey": "leeRecentProgressChallenges2021",
+    "url": "https://www.sciencedirect.com/science/article/pii/S0960852421009573",
+    "accessDate": "2025-05-20T10:22:54Z",
+    "PMID": "",
+    "PMCID": "",
+    "ISSN": "0960-8524",
+    "archive": "",
+    "archiveLocation": "",
+    "shortTitle": "Recent progress and challenges in microbial polyhydroxybutyrate (PHB) production from CO2 as a sustainable feedstock",
+    "language": "",
+    "libraryCatalog": "ScienceDirect",
+    "callNumber": "",
+    "rights": "",
+    "extra": "Keywords: Biodegradable polymer; CO; Waste gas",
+    "tags": [
+     {
+      "tag": "Closed Access"
+     },
+     {
+      "tag": "PHB"
+     }
+    ],
+    "collections": [
+     "4NKIVFNP"
+    ],
+    "relations": {
+     "owl:sameAs": "http://zotero.org/groups/6719845/items/NSXFHT2X"
+    },
+    "dateAdded": "2026-12-03T02:59:45Z",
+    "dateModified": "2026-12-03T02:59:45Z"
+   }
+  },
+  {
+   "key": "6FNZ7HLS",
+   "version": 7395,
+   "data": {
+    "key": "6FNZ7HLS",
+    "version": 7395,
+    "parentItem": "UYRZF86C",
+    "itemType": "attachment",
+    "linkMode": "imported_url",
+    "title": "ScienceDirect Snapshot",
+    "accessDate": "2025-05-20T10:22:58Z",
+    "url": "https://www.sciencedirect.com/science/article/abs/pii/S0960852421009573?via%3Dihub",
+    "note": "",
+    "contentType": "text/html",
+    "charset": "utf-8",
+    "filename": "S0960852421009573.html",
+    "md5": "ed33d029eb174115064182cb848d9f08",
+    "mtime": 1747736578925,
+    "tags": [],
+    "relations": {
+     "owl:sameAs": "http://zotero.org/groups/6719845/items/5P8UIZQC"
+    },
+    "dateAdded": "2026-12-03T02:59:45Z",
+    "dateModified": "2026-12-03T02:59:45Z"
+   }
+  },
+  {
+   "key": "AICXPFBX",
+   "version": 7375,
+   "data": {
+    "key": "AICXPFBX",
+    "version": 7375,
+    "parentItem": "UYRZF86C",
+    "itemType": "note",
+    "note": "<div data-schema-version=\"9\"><p>Example note (the recorded text is not kept in the fixture).</p></div>",
+    "tags": [],
+    "relations": {
+     "owl:sameAs": "http://zotero.org/groups/6719845/items/TWAA7N3P"
+    },
+    "dateAdded": "2026-12-03T02:59:45Z",
+    "dateModified": "2026-12-03T02:59:45Z"
+   }
+  },
+  {
+   "key": "IPRNZC3V",
+   "version": 7374,
+   "data": {
+    "key": "IPRNZC3V",
+    "version": 7374,
+    "parentItem": "UYRZF86C",
+    "itemType": "attachment",
+    "linkMode": "linked_url",
+    "title": "ResearchGate Link",
+    "accessDate": "2025-06-12T12:08:15Z",
+    "url": "https://www.researchgate.net/publication/353427557_Recent_progress_and_challenges_in_microbial_polyhydroxybutyrate_PHB_production_from_CO2_as_a_sustainable_feedstock_A_state-of-the-art_review",
+    "note": "",
+    "contentType": "",
+    "charset": "",
+    "tags": [],
+    "relations": {
+     "owl:sameAs": "http://zotero.org/groups/6719845/items/AJ6DPI5B"
+    },
+    "dateAdded": "2026-12-03T02:59:45Z",
+    "dateModified": "2026-12-03T02:59:45Z"
+   }
+  },
+  {
+   "key": "2MC6VQPS",
+   "version": 7437,
+   "data": {
+    "key": "2MC6VQPS",
+    "version": 7437,
+    "itemType": "thesis",
+    "title": "Kulturgefäße zur Anzucht von Hydrogenomonas H16 mit elektrolytischer Knallgaserzeugung",
+    "creators": [
+     {
+      "creatorType": "author",
+      "firstName": "V.",
+      "lastName": "Rudolph"
+     }
+    ],
+    "abstractNote": "",
+    "thesisType": "PhD dissertation",
+    "university": "University of Göttingen",
+    "place": "Göttingen, Germany",
+    "date": "1968",
+    "series": "",
+    "seriesNumber": "",
+    "numPages": "",
+    "DOI": "",
+    "ISBN": "",
+    "citationKey": "rudolphKulturgefaesseZurAnzucht1968",
+    "url": "",
+    "accessDate": "",
+    "ISSN": "",
+    "archive": "",
+    "archiveLocation": "",
+    "shortTitle": "",
+    "language": "de",
+    "libraryCatalog": "",
+    "callNumber": "",
+    "rights": "",
+    "extra": "",
+    "tags": [
+     {
+      "tag": "Closed Access"
+     }
+    ],
+    "collections": [
+     "4NKIVFNP"
+    ],
+    "relations": {
+     "owl:sameAs": "http://zotero.org/groups/6719845/items/LTXN9XVZ"
+    },
+    "dateAdded": "2026-12-04T05:48:09Z",
+    "dateModified": "2026-12-04T05:48:09Z"
+   }
+  },
+  {
+   "key": "5CXC2H6W",
+   "version": 7387,
+   "data": {
+    "key": "5CXC2H6W",
+    "version": 7387,
+    "itemType": "journalArticle",
+    "title": "Xanthobacter flavus, a New Species of Nitrogen-Fixing Hydrogen Bacteria",
+    "creators": [
+     {
+      "creatorType": "author",
+      "firstName": "K. A.",
+      "lastName": "Malik"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "D.",
+      "lastName": "Claus"
+     }
+    ],
+    "abstractNote": "",
+    "publicationTitle": "International Journal of Systematic Bacteriology",
+    "publisher": "",
+    "place": "",
+    "date": "1979-10-01",
+    "volume": "29",
+    "issue": "4",
+    "section": "",
+    "partNumber": "",
+    "partTitle": "",
+    "pages": "283-287",
+    "series": "",
+    "seriesTitle": "",
+    "seriesText": "",
+    "journalAbbreviation": "International Journal of Systematic Bacteriology",
+    "DOI": "10.1099/00207713-29-4-283",
+    "citationKey": "malikXanthobacterFlavusNew1979",
+    "url": "https://www.microbiologyresearch.org/content/journal/ijsem/10.1099/00207713-29-4-283",
+    "accessDate": "2026-02-09T11:34:34Z",
+    "PMID": "",
+    "PMCID": "",
+    "ISSN": "0020-7713, 1465-2102",
+    "archive": "",
+    "archiveLocation": "",
+    "shortTitle": "",
+    "language": "en",
+    "libraryCatalog": "DOI.org (Crossref)",
+    "callNumber": "",
+    "rights": "",
+    "extra": "",
+    "tags": [
+     {
+      "tag": "Closed Access"
+     }
+    ],
+    "collections": [
+     "4NKIVFNP"
+    ],
+    "relations": {
+     "owl:sameAs": "http://zotero.org/groups/6719845/items/K8Z9GC3V"
+    },
+    "dateAdded": "2026-12-03T02:59:45Z",
+    "dateModified": "2026-12-03T02:59:45Z"
+   }
+  },
+  {
+   "key": "JNX994IK",
+   "version": 7409,
+   "data": {
+    "key": "JNX994IK",
+    "version": 7409,
+    "parentItem": "5CXC2H6W",
+    "itemType": "attachment",
+    "linkMode": "imported_url",
+    "title": "PDF",
+    "accessDate": "2026-02-09T11:34:30Z",
+    "url": "https://www.microbiologyresearch.org/docserver/fulltext/ijsem/29/4/ijs-29-4-283.pdf?expires=1770637754&id=id&accname=guest&checksum=3668A9E4F81C9F31AD8F9F2F796932C9",
+    "note": "",
+    "contentType": "application/pdf",
+    "charset": "",
+    "filename": "Malik and Claus - 1979 - Xanthobacter flavus, a New Species of Nitrogen-Fixing Hydrogen Bacteria.pdf",
+    "md5": "ec81e4578fb15d8e141e385ded3794f4",
+    "mtime": 1770636874543,
+    "tags": [],
+    "relations": {
+     "owl:sameAs": "http://zotero.org/groups/6719845/items/RA75PXBL"
+    },
+    "dateAdded": "2026-12-03T02:59:45Z",
+    "dateModified": "2026-12-03T02:59:45Z"
+   }
+  },
+  {
+   "key": "MHHURX9C",
+   "version": 7376,
+   "data": {
+    "key": "MHHURX9C",
+    "version": 7376,
+    "itemType": "journalArticle",
+    "title": "Single-chamber microbial electrochemical cell for CH4 production from CO2 utilizing a microbial consortium",
+    "creators": [
+     {
+      "creatorType": "author",
+      "firstName": "Hannah",
+      "lastName": "Giang"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Ji",
+      "lastName": "Zhang"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Zeying",
+      "lastName": "Zhu"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Ian I.",
+      "lastName": "Suni"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Yanna",
+      "lastName": "Liang"
+     }
+    ],
+    "abstractNote": "We report the first single-chamber microbial electrochemical cell for conversion of CO2 to CH4, with an average CH4 production rate of 0.47 ± 0.05 mL day−1 cm−2 at an applied potential of 600 mV, utilizing a methanogenic microbial community collected from the formation water in the San Juan coal basin (Colorado, USA). CH4 production was only observed at the graphite rod cathode after an electrochemical pre-treatment that facilitates biofilm formation. The carbon contained within the CH4 arose predominantly from the CO2 source, as verified by experiments during which the CO2 source was repeatedly turned off and on. Modest quantities of acetic acid and ethanol were also produced. DNA extraction and sequencing from the microbial community showed that from the Archaea kingdom, only 2 species survived prolonged exposure to CO2 and CH4 production, methanobacterium sp. (81.4%), and methanoculleus sp. (18.6%), while in the bacterial kingdom, anaerobaculum thermoterrnum (67.1%) was the predominant surviving species.",
+    "publicationTitle": "International Journal of Energy Research",
+    "publisher": "",
+    "place": "",
+    "date": "2018",
+    "volume": "42",
+    "issue": "3",
+    "section": "",
+    "partNumber": "",
+    "partTitle": "",
+    "pages": "1308-1315",
+    "series": "",
+    "seriesTitle": "",
+    "seriesText": "",
+    "journalAbbreviation": "",
+    "DOI": "10.1002/er.3931",
+    "citationKey": "giangSinglechamberMicrobialElectrochemical2018",
+    "url": "https://onlinelibrary.wiley.com/doi/abs/10.1002/er.3931",
+    "accessDate": "2025-06-11T11:19:49Z",
+    "PMID": "",
+    "PMCID": "",
+    "ISSN": "1099-114X",
+    "archive": "",
+    "archiveLocation": "",
+    "shortTitle": "",
+    "language": "en",
+    "libraryCatalog": "Wiley Online Library",
+    "callNumber": "",
+    "rights": "Copyright © 2017 John Wiley & Sons, Ltd.",
+    "extra": "_eprint: https://onlinelibrary.wiley.com/doi/pdf/10.1002/er.3931\nKeywords: bioelectrochemistry; electrode pretreatment; methane production; microbial consortium; microbial electrochemical cell",
+    "tags": [
+     {
+      "tag": "Closed Access"
+     }
+    ],
+    "collections": [
+     "4NKIVFNP"
+    ],
+    "relations": {
+     "owl:sameAs": "http://zotero.org/groups/6719845/items/X7N8KFZP"
+    },
+    "dateAdded": "2026-12-03T02:59:45Z",
+    "dateModified": "2026-12-03T02:59:45Z"
+   }
+  },
+  {
+   "key": "5FZBMGJE",
+   "version": 7394,
+   "data": {
+    "key": "5FZBMGJE",
+    "version": 7394,
+    "parentItem": "MHHURX9C",
+    "itemType": "attachment",
+    "linkMode": "imported_url",
+    "title": "Snapshot",
+    "accessDate": "2025-06-11T11:19:55Z",
+    "url": "https://onlinelibrary.wiley.com/doi/abs/10.1002/er.3931",
+    "note": "",
+    "contentType": "text/html",
+    "charset": "utf-8",
+    "filename": "er.html",
+    "md5": "84f9f45486de9e63ae8f4fea09f217f3",
+    "mtime": 1749640795322,
+    "tags": [],
+    "relations": {
+     "owl:sameAs": "http://zotero.org/groups/6719845/items/VQHRVP8E"
+    },
+    "dateAdded": "2026-12-03T02:59:45Z",
+    "dateModified": "2026-12-03T02:59:45Z"
+   }
+  }
+ ],
+ "group": [
+  {
+   "key": "LTXN9XVZ",
+   "version": 1634,
+   "data": {
+    "key": "LTXN9XVZ",
+    "version": 1634,
+    "itemType": "thesis",
+    "title": "Kulturgefäße zur Anzucht von Hydrogenomonas H16 mit elektrolytischer Knallgaserzeugung",
+    "creators": [
+     {
+      "creatorType": "author",
+      "firstName": "V.",
+      "lastName": "Rudolph"
+     }
+    ],
+    "abstractNote": "",
+    "thesisType": "PhD dissertation",
+    "university": "University of Göttingen",
+    "place": "Göttingen, Germany",
+    "date": "1968",
+    "series": "",
+    "seriesNumber": "",
+    "numPages": "",
+    "DOI": "",
+    "ISBN": "",
+    "citationKey": "rudolphKulturgefaesseZurAnzucht1968",
+    "url": "",
+    "accessDate": "",
+    "ISSN": "",
+    "archive": "",
+    "archiveLocation": "",
+    "shortTitle": "",
+    "language": "de",
+    "libraryCatalog": "",
+    "callNumber": "",
+    "rights": "",
+    "extra": "",
+    "tags": [
+     {
+      "tag": "Closed Access"
+     }
+    ],
+    "collections": [
+     "9WYX6TV2"
+    ],
+    "relations": {},
+    "dateAdded": "2026-06-22T13:09:01Z",
+    "dateModified": "2026-12-04T05:48:07Z"
+   }
+  },
+  {
+   "key": "NSXFHT2X",
+   "version": 1384,
+   "data": {
+    "key": "NSXFHT2X",
+    "version": 1384,
+    "itemType": "journalArticle",
+    "title": "Recent progress and challenges in microbial polyhydroxybutyrate (PHB) production from CO2 as a sustainable feedstock: A state-of-the-art review",
+    "creators": [
+     {
+      "creatorType": "author",
+      "firstName": "Jiye",
+      "lastName": "Lee"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Hyun June",
+      "lastName": "Park"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Myounghoon",
+      "lastName": "Moon"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Jin-Suk",
+      "lastName": "Lee"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Kyoungseon",
+      "lastName": "Min"
+     }
+    ],
+    "abstractNote": "The recalcitrance of petroleum-based plastics causes severe environmental problems and has accelerated research into production of biodegradable polymers from inexpensive and sustainable feedstocks. Various microorganisms are capable of producing Polyhydroxybutyrate (PHB), a representative biodegradable polymer, under nutrient-limited conditions, among which CO2-utilizing microorganisms are of primary interest. Herein, we discuss recent progress on bacterial strains including proteobacteria, purple non-sulfur bacteria, and cyanobacteria in terms of CO2-containing carbon sources, PHB-production capability, and genetic modification. In addition, this review introduces recent technical approaches used to improve PHB production from CO2 such as two-stage bioprocesses and bioelectrochemical systems. Challenges and future perspectives for the development of economically feasible PHB production are also discussed. Finally, this review might provide insights into the construction of a closed-carbon-loop to cope with climate change.",
+    "publicationTitle": "Bioresource Technology",
+    "publisher": "",
+    "place": "",
+    "date": "2021-11-01",
+    "volume": "339",
+    "issue": "",
+    "section": "",
+    "partNumber": "",
+    "partTitle": "",
+    "pages": "125616",
+    "series": "",
+    "seriesTitle": "",
+    "seriesText": "",
+    "journalAbbreviation": "Bioresource Technology",
+    "DOI": "10.1016/j.biortech.2021.125616",
+    "citationKey": "leeRecentProgressChallenges2021",
+    "url": "https://www.sciencedirect.com/science/article/pii/S0960852421009573",
+    "accessDate": "2025-05-20T10:22:54Z",
+    "PMID": "",
+    "PMCID": "",
+    "ISSN": "0960-8524",
+    "archive": "",
+    "archiveLocation": "",
+    "shortTitle": "Recent progress and challenges in microbial polyhydroxybutyrate (PHB) production from CO2 as a sustainable feedstock",
+    "language": "",
+    "libraryCatalog": "ScienceDirect",
+    "callNumber": "",
+    "rights": "",
+    "extra": "Keywords: Biodegradable polymer; CO; Waste gas",
+    "tags": [
+     {
+      "tag": "Closed Access"
+     },
+     {
+      "tag": "PHB"
+     }
+    ],
+    "collections": [
+     "E39QPRDY",
+     "EJ9W6YVA"
+    ],
+    "relations": {},
+    "dateAdded": "2025-05-20T10:22:54Z",
+    "dateModified": "2026-10-15T14:04:28Z"
+   }
+  },
+  {
+   "key": "X7N8KFZP",
+   "version": 1412,
+   "data": {
+    "key": "X7N8KFZP",
+    "version": 1412,
+    "itemType": "journalArticle",
+    "title": "Single-chamber microbial electrochemical cell for CH4 production from CO2 utilizing a microbial consortium",
+    "creators": [
+     {
+      "creatorType": "author",
+      "firstName": "Hannah",
+      "lastName": "Giang"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Ji",
+      "lastName": "Zhang"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Zeying",
+      "lastName": "Zhu"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Ian I.",
+      "lastName": "Suni"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Yanna",
+      "lastName": "Liang"
+     }
+    ],
+    "abstractNote": "We report the first single-chamber microbial electrochemical cell for conversion of CO2 to CH4, with an average CH4 production rate of 0.47 ± 0.05 mL day−1 cm−2 at an applied potential of 600 mV, utilizing a methanogenic microbial community collected from the formation water in the San Juan coal basin (Colorado, USA). CH4 production was only observed at the graphite rod cathode after an electrochemical pre-treatment that facilitates biofilm formation. The carbon contained within the CH4 arose predominantly from the CO2 source, as verified by experiments during which the CO2 source was repeatedly turned off and on. Modest quantities of acetic acid and ethanol were also produced. DNA extraction and sequencing from the microbial community showed that from the Archaea kingdom, only 2 species survived prolonged exposure to CO2 and CH4 production, methanobacterium sp. (81.4%), and methanoculleus sp. (18.6%), while in the bacterial kingdom, anaerobaculum thermoterrnum (67.1%) was the predominant surviving species.",
+    "publicationTitle": "International Journal of Energy Research",
+    "publisher": "",
+    "place": "",
+    "date": "2018",
+    "volume": "42",
+    "issue": "3",
+    "section": "",
+    "partNumber": "",
+    "partTitle": "",
+    "pages": "1308-1315",
+    "series": "",
+    "seriesTitle": "",
+    "seriesText": "",
+    "journalAbbreviation": "",
+    "DOI": "10.1002/er.3931",
+    "citationKey": "giangSinglechamberMicrobialElectrochemical2018",
+    "url": "https://onlinelibrary.wiley.com/doi/abs/10.1002/er.3931",
+    "accessDate": "2025-06-11T11:19:49Z",
+    "PMID": "",
+    "PMCID": "",
+    "ISSN": "1099-114X",
+    "archive": "",
+    "archiveLocation": "",
+    "shortTitle": "",
+    "language": "en",
+    "libraryCatalog": "Wiley Online Library",
+    "callNumber": "",
+    "rights": "Copyright © 2017 John Wiley & Sons, Ltd.",
+    "extra": "_eprint: https://onlinelibrary.wiley.com/doi/pdf/10.1002/er.3931\nKeywords: bioelectrochemistry; electrode pretreatment; methane production; microbial consortium; microbial electrochemical cell",
+    "tags": [
+     {
+      "tag": "Closed Access"
+     }
+    ],
+    "collections": [
+     "S8R6PVVX"
+    ],
+    "relations": {},
+    "dateAdded": "2025-06-11T11:19:50Z",
+    "dateModified": "2026-10-15T12:14:46Z"
+   }
+  },
+  {
+   "key": "K8Z9GC3V",
+   "version": 1409,
+   "data": {
+    "key": "K8Z9GC3V",
+    "version": 1409,
+    "itemType": "journalArticle",
+    "title": "Xanthobacter flavus, a New Species of Nitrogen-Fixing Hydrogen Bacteria",
+    "creators": [
+     {
+      "creatorType": "author",
+      "firstName": "K. A.",
+      "lastName": "Malik"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "D.",
+      "lastName": "Claus"
+     }
+    ],
+    "abstractNote": "",
+    "publicationTitle": "International Journal of Systematic Bacteriology",
+    "publisher": "",
+    "place": "",
+    "date": "1979-10-01",
+    "volume": "29",
+    "issue": "4",
+    "section": "",
+    "partNumber": "",
+    "partTitle": "",
+    "pages": "283-287",
+    "series": "",
+    "seriesTitle": "",
+    "seriesText": "",
+    "journalAbbreviation": "International Journal of Systematic Bacteriology",
+    "DOI": "10.1099/00207713-29-4-283",
+    "citationKey": "malikXanthobacterFlavusNew1979",
+    "url": "https://www.microbiologyresearch.org/content/journal/ijsem/10.1099/00207713-29-4-283",
+    "accessDate": "2026-02-09T11:34:34Z",
+    "PMID": "",
+    "PMCID": "",
+    "ISSN": "0020-7713, 1465-2102",
+    "archive": "",
+    "archiveLocation": "",
+    "shortTitle": "",
+    "language": "en",
+    "libraryCatalog": "DOI.org (Crossref)",
+    "callNumber": "",
+    "rights": "",
+    "extra": "",
+    "tags": [
+     {
+      "tag": "Closed Access"
+     }
+    ],
+    "collections": [
+     "2L67LJZL"
+    ],
+    "relations": {},
+    "dateAdded": "2026-02-09T11:34:34Z",
+    "dateModified": "2026-10-15T12:14:46Z"
+   }
+  },
+  {
+   "key": "UINKZST5",
+   "version": 1402,
+   "data": {
+    "key": "UINKZST5",
+    "version": 1402,
+    "itemType": "journalArticle",
+    "title": "The energy efficiency of carbon dioxide fixation by a hydrogen-oxidizing bacterium",
+    "creators": [
+     {
+      "creatorType": "author",
+      "firstName": "Jian",
+      "lastName": "Yu"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Allexa",
+      "lastName": "Dow"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Sricanth",
+      "lastName": "Pingali"
+     }
+    ],
+    "abstractNote": "Fixing carbon dioxide (CO2) with solar hydrogen (H2) is a novel alternative to conventional photosynthesis of plants and microalgae. The energy efficiency of CO2 fixation by a hydrogen-oxidizing bacterium was investigated in a closed reactor system. The molar ratio of consumed H2 and CO2 was measured under mass transfer limitation in atmospheres of sufficient H2, low CO2, and a broad range of O2. The energy efficiency, ranging from 10% to 60%, was primarily affected by the oxygen concentration (6–30 mol%). The research revealed a clear trend that a low oxygen concentration gave high energy efficiency, but slow gas consumption. A high energy efficiency of 50% was measured under a moderate oxygen concentration (10 mol%). Based on 10% solar hydrogen efficiency, a 5% overall efficiency from solar energy to biomass can therefore be achieved.",
+    "publicationTitle": "International Journal of Hydrogen Energy",
+    "publisher": "",
+    "place": "",
+    "date": "2013-07-17",
+    "volume": "38",
+    "issue": "21",
+    "section": "",
+    "partNumber": "",
+    "partTitle": "",
+    "pages": "8683-8690",
+    "series": "",
+    "seriesTitle": "",
+    "seriesText": "",
+    "journalAbbreviation": "International Journal of Hydrogen Energy",
+    "DOI": "10.1016/j.ijhydene.2013.04.153",
+    "citationKey": "yuEnergyEfficiencyCarbon2013",
+    "url": "https://www.sciencedirect.com/science/article/pii/S0360319913011312",
+    "accessDate": "2025-06-11T23:54:57Z",
+    "PMID": "",
+    "PMCID": "",
+    "ISSN": "0360-3199",
+    "archive": "",
+    "archiveLocation": "",
+    "shortTitle": "",
+    "language": "",
+    "libraryCatalog": "ScienceDirect",
+    "callNumber": "",
+    "rights": "",
+    "extra": "Keywords: Carbon dioxide fixation; Energy efficiency; Hydrogen-oxidizing bacteria; Microbial gas culture; Photosynthesis; Solar hydrogen",
+    "tags": [
+     {
+      "tag": "Closed Access"
+     }
+    ],
+    "collections": [
+     "W2322DRN"
+    ],
+    "relations": {},
+    "dateAdded": "2025-06-11T23:54:57Z",
+    "dateModified": "2026-10-15T12:14:46Z"
+   }
+  },
+  {
+   "key": "CI68CJGX",
+   "version": 963,
+   "data": {
+    "key": "CI68CJGX",
+    "version": 963,
+    "parentItem": "UINKZST5",
+    "itemType": "note",
+    "note": "<div data-schema-version=\"9\"><p>Example note (the recorded text is not kept in the fixture).</p></div>",
+    "tags": [],
+    "relations": {},
+    "dateAdded": "2025-06-12T12:18:38Z",
+    "dateModified": "2026-10-15T12:14:46Z"
+   }
+  },
+  {
+   "key": "TWAA7N3P",
+   "version": 775,
+   "data": {
+    "key": "TWAA7N3P",
+    "version": 775,
+    "parentItem": "NSXFHT2X",
+    "itemType": "note",
+    "note": "<div data-schema-version=\"9\"><p>Example note (the recorded text is not kept in the fixture).</p></div>",
+    "tags": [],
+    "relations": {},
+    "dateAdded": "2025-06-12T12:08:52Z",
+    "dateModified": "2026-10-15T12:14:46Z"
+   }
+  },
+  {
+   "key": "DHJUKTQ8",
+   "version": 1631,
+   "data": {
+    "key": "DHJUKTQ8",
+    "version": 1631,
+    "itemType": "bookSection",
+    "title": "Microbial Protein: A Valuable Component for Future Food Security",
+    "creators": [
+     {
+      "creatorType": "author",
+      "firstName": "SUMAN",
+      "lastName": "UPADHYAYA"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Shashank",
+      "lastName": "Tiwari"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Naveen",
+      "lastName": "Arora"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "D P",
+      "lastName": "Singh"
+     }
+    ],
+    "abstractNote": "The dried cells of microorganisms (algae, bacteria, actinomycetes and fungi) used as food and feed are collectively known as ‘microbial protein’. Since, ancient times a number of microbes have been used as a part of diet all over world. In the last 60s the term ‘microbial protein’ was substituted with the ‘single cell protein’ (SCP). In India, little attention was paid on the mass production of SCP, though mushroom cultivation in early 50’s. There may not be enough animal or vegetable proteins to fulfil the requirements of population pressure in near future, especially in several developing countries. Therefore, in the light of protein deficiency, microorganisms offer viable alternative of protein supplements. SCP can substitute entirely or moderately the valuable amount of conventional protein feed. For the same, expansion of technologies employing agriculture and food waste products would play a major role for the production of SCP and may also be possible solutions to meet out the requirements of protein. The SCP production is useful to alleviate waste disposal problems showing an eco-friendly and sustainable route including reduction of production cost. The use of microbial protein as food has several advantages over conventional proteins. Microbial proteins are healthy source of vitamins, carotenes and carbohydrates. Additionally, the microbial proteins can be produced under normal settings. Thus, land shortage and environmental calamities (such as drought or flood) cannot be a bottleneck in SCP production. Therefore, looking over the significance of SCP as protein supplements, it is required to develop clean-green technology for its production on large scale to fulfil the future global requirements.",
+    "bookTitle": "",
+    "series": "",
+    "seriesNumber": "",
+    "volume": "",
+    "numberOfVolumes": "",
+    "edition": "",
+    "date": "2016-01-01",
+    "publisher": "",
+    "place": "",
+    "originalDate": "",
+    "originalPublisher": "",
+    "originalPlace": "",
+    "format": "",
+    "pages": "21",
+    "ISBN": "978-93-80012-83-4",
+    "DOI": "10.13140/RG.2.1.1775.8801",
+    "citationKey": "upadhyayaMicrobialProteinValuable2016",
+    "url": "",
+    "accessDate": "",
+    "ISSN": "",
+    "archive": "",
+    "archiveLocation": "",
+    "shortTitle": "Microbial Protein",
+    "language": "",
+    "libraryCatalog": "ResearchGate",
+    "callNumber": "",
+    "rights": "",
+    "extra": "",
+    "tags": [
+     {
+      "tag": "Closed Access"
+     }
+    ],
+    "collections": [
+     "A4H5JSHH"
+    ],
+    "relations": {},
+    "dateAdded": "2024-12-08T03:16:08Z",
+    "dateModified": "2026-11-28T00:00:52Z"
+   }
+  },
+  {
+   "key": "KU8AURTL",
+   "version": 1630,
+   "data": {
+    "key": "KU8AURTL",
+    "version": 1630,
+    "itemType": "journalArticle",
+    "title": "Microbes and the Next Nitrogen Revolution",
+    "creators": [
+     {
+      "creatorType": "author",
+      "firstName": "Ilje",
+      "lastName": "Pikaar"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Silvio",
+      "lastName": "Matassa"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Korneel",
+      "lastName": "Rabaey"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Benjamin Leon",
+      "lastName": "Bodirsky"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Alexander",
+      "lastName": "Popp"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Mario",
+      "lastName": "Herrero"
+     },
+     {
+      "creatorType": "author",
+      "firstName": "Willy",
+      "lastName": "Verstraete"
+     }
+    ],
+    "abstractNote": "The Haber Bosch process is among the greatest inventions of the 20th century. It provided agriculture with reactive nitrogen and ultimately mankind with nourishment for a population of 7 billion people. However, the present agricultural practice of growing crops for animal production and human food constitutes a major threat to the sustainability of the planet in terms of reactive nitrogen pollution. In view of the shortage of directly feasible and cost-effective measures to avoid these planetary nitrogen burdens and the necessity to remediate this problem, we foresee the absolute need for and expect a revolution in the use of microbes as a source of protein. Bypassing land-based agriculture through direct use of Haber Bosch produced nitrogen for reactor-based production of microbial protein can be an inspiring concept for the production of high quality animal feed and even straightforward supply of proteinaceous products for human food, without significant nitrogen losses to the environment and without the need for genetic engineering to safeguard feed and food supply for the generations to come.",
+    "publicationTitle": "Environmental Science & Technology",
+    "publisher": "American Chemical Society",
+    "place": "",
+    "date": "2017-07-05",
+    "volume": "51",
+    "issue": "13",
+    "section": "",
+    "partNumber": "",
+    "partTitle": "",
+    "pages": "7297-7303",
+    "series": "",
+    "seriesTitle": "",
+    "seriesText": "",
+    "journalAbbreviation": "Environ. Sci. Technol.",
+    "DOI": "10.1021/acs.est.7b00916",
+    "citationKey": "pikaarMicrobesNextNitrogen2017",
+    "url": "https://doi.org/10.1021/acs.est.7b00916",
+    "accessDate": "2025-06-11T12:11:47Z",
+    "PMID": "",
+    "PMCID": "",
+    "ISSN": "0013-936X",
+    "archive": "",
+    "archiveLocation": "",
+    "shortTitle": "",
+    "language": "",
+    "libraryCatalog": "ACS Publications",
+    "callNumber": "",
+    "rights": "",
+    "extra": "",
+    "tags": [
+     {
+      "tag": "Closed Access"
+     }
+    ],
+    "collections": [
+     "9WYX6TV2"
+    ],
+    "relations": {},
+    "dateAdded": "2025-06-11T12:11:47Z",
+    "dateModified": "2026-11-28T00:00:52Z"
+   }
+  }
+ ]
+}
