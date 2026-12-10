@@ -4,7 +4,7 @@
 //   POST /api/zotero/start  {key}            start syncing: the key is stored encrypted; answers a stop token
 //   POST /api/zotero/stop   {token} | {key}  stop: the key is deleted at once
 //   POST /api/zotero/status {token}          whether it is syncing, and how far it has got
-//   POST /api/zotero/wake   {wake}           "I'm adding papers": check this person at the next cron run (within 5
+//   POST /api/zotero/wake   {wake}           the "Open Zotero" link: check this person at the next cron run (within 5
 //                                            minutes) and every 5 minutes for the next hour. At most once a minute.
 // Requests are JSON only (a cross-site form cannot send them) and limited per address.
 import { notifyEmail } from '../../eventsandeye/src/env';
@@ -131,7 +131,7 @@ export async function postStart(ctx: Ctx, o: ServerOptions) {
 	if (!access.ok) throw new ZoteroUserError(`This key can't be used yet. ${access.problems.join(' ')}`);
 	const db = ctx.env.DB;
 	const token = randomToken(24);
-	// The wake token: its own secret, so a bookmarked "I'm adding papers" link can never stop the sync.
+	// The wake token: its own secret, so a bookmarked "Open Zotero" link can never stop the sync.
 	const wake = randomToken(24);
 	const now = nowIso();
 	const set = {
@@ -151,7 +151,8 @@ export async function postStart(ctx: Ctx, o: ServerOptions) {
 		.run();
 	await db.prepare('UPDATE zotero_people SET wake_hash = ?, woken_at = NULL WHERE user_id = ?').bind(set.wake_hash, info.userID).run();
 	await log(db, info.userID, 'started', `${set.display_name || set.username || info.userID}${collections.length ? '' : ` (no "${COLLECTION_NAME}" collection yet)`}`);
-	return { ok: true, token, wake, status: set.status, name: set.display_name || set.username || String(info.userID) };
+	// collectionKey: for the "Open Zotero" link (src/zotero/wake-link.ts), which opens that collection on zotero.org.
+	return { ok: true, token, wake, collectionKey: set.collection_key, status: set.status, name: set.display_name || set.username || String(info.userID) };
 }
 
 async function personFor(ctx: Ctx, body: Record<string, unknown>): Promise<PersonRow | null> {
@@ -180,7 +181,8 @@ export async function postStatus(ctx: Ctx) {
 }
 
 /**
- * "I'm adding papers": the person's wake link or button. Makes them due now and active, so the cron (every 5 minutes)
+ * The "Open Zotero" link or button (src/zotero/wake-link.ts), which then opens their collection on zotero.org.
+ * Makes them due now and active, so the cron (every 5 minutes)
  * checks them at its next run, people with recent activity first, and every ZOTERO_ACTIVE_MINUTES for the next
  * ZOTERO_ACTIVE_WINDOW_MINUTES; each change Zotero then reports extends that. Only the wake token's holder can wake that
  * one person: the token is random (24 bytes), stored only as a hash, and the answer names nobody. At most once a minute

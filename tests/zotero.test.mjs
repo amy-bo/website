@@ -13,6 +13,7 @@ register('./helpers/ts-resolve.mjs', import.meta.url);
 const core = await import('../src/zotero/core.ts');
 const { runZoteroSync, schedule, isActive, isDormant, intervalMs } = await import('../src/zotero/sync.ts');
 const server = await import('../src/zotero/server.ts');
+const wl = await import('../src/zotero/wake-link.ts');
 
 const FX = JSON.parse(readFileSync(new URL('./fixtures/zotero/libraries.json', import.meta.url), 'utf8'));
 const MIGRATIONS = new URL('../eventsandeye/migrations/', import.meta.url);
@@ -741,4 +742,68 @@ test('wake: at most once a minute per person, and limited per address', async ()
 	let last;
 	for (let i = 0; i <= server.MAX_CHECKS_PER_HOUR; i++) last = await call(w, server.postWake, { wake: `guess${String(i).padStart(27, '0')}` }, { ip: '192.0.2.99' });
 	assert.equal(last.status, 429);
+});
+
+// ---------- the "Open Zotero" link: wake, then on to zotero.org ----------
+
+test('Open Zotero link: wakes, then opens the AMYBO closed collection on zotero.org (else the library); only ever zotero.org', () => {
+	const tok = 'wake'.repeat(8); // a well-formed stand-in
+	assert.equal(wl.OPEN_ZOTERO_LABEL, 'Open Zotero (shares new papers within about 5 minutes)');
+	assert.equal(wl.openZoteroLink('https://amybo.org', tok, '4NKIVFNP'), `https://amybo.org/zotero/sync/#wake=${tok}&c=4NKIVFNP`);
+	assert.equal(wl.openZoteroLink('https://amybo.org', tok, null), `https://amybo.org/zotero/sync/#wake=${tok}`);
+	assert.deepEqual(wl.readOpenZoteroFragment(`#wake=${tok}&c=4NKIVFNP`), { token: tok, to: 'https://www.zotero.org/mylibrary/collections/4NKIVFNP' });
+	assert.deepEqual(wl.readOpenZoteroFragment(`#wake=${tok}`), { token: tok, to: 'https://www.zotero.org/mylibrary' });
+	assert.equal(wl.readOpenZoteroFragment('#stop=x'), null, 'not an Open Zotero link');
+	for (const c of ['../../evil', 'https://evil.example', '4nkivfnp', '4NKIVFN', '4NKIVFNP/../../x']) {
+		assert.equal(wl.readOpenZoteroFragment(`#wake=${tok}&c=${encodeURIComponent(c)}`).to, 'https://www.zotero.org/mylibrary', `c=${c}: never elsewhere`);
+	}
+	assert.equal(wl.readOpenZoteroFragment('#wake=bad&c=4NKIVFNP').token, null, 'a malformed token is not sent');
+});
+
+test('Open Zotero link: goes on to Zotero whether the wake worked, was limited, failed or hung', async () => {
+	const link = { token: 'wake'.repeat(8), to: 'https://www.zotero.org/mylibrary/collections/4NKIVFNP' };
+	const reply = (status, body) => async () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+	assert.deepEqual(await wl.wakeThenOpen(reply(200, { ok: true, woken: true }), link), { to: link.to, woke: 'yes' });
+	assert.deepEqual(await wl.wakeThenOpen(reply(200, { ok: true, woken: false, already: true }), link), { to: link.to, woke: 'already' });
+	assert.deepEqual(await wl.wakeThenOpen(reply(404, { ok: false, error: 'x' }), link), { to: link.to, woke: 'failed' });
+	assert.deepEqual(await wl.wakeThenOpen(reply(429, { ok: false }), link), { to: link.to, woke: 'failed' });
+	assert.deepEqual(await wl.wakeThenOpen(async () => { throw new TypeError('offline'); }, link), { to: link.to, woke: 'failed' });
+	assert.deepEqual(await wl.wakeThenOpen(async () => new Response('<html>', { status: 502 }), link), { to: link.to, woke: 'failed' });
+	const hung = (_u, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+	const t = Date.now();
+	assert.deepEqual(await wl.wakeThenOpen(hung, link, 50), { to: link.to, woke: 'failed' });
+	assert.ok(Date.now() - t < 1000, 'gives up quickly');
+	let called = false;
+	assert.deepEqual(await wl.wakeThenOpen(async () => { called = true; }, { token: null, to: link.to }), { to: link.to, woke: 'failed' });
+	assert.equal(called, false, 'no token: no request, still on to Zotero');
+});
+
+test('Open Zotero link: Start answers the collection key for it (null without a collection)', async () => {
+	const w = world();
+	const s = await call(w, server.postStart, { key: USER_KEY });
+	assert.equal(s.body.collectionKey, CK);
+	assert.equal(wl.readOpenZoteroFragment(wl.openZoteroLink('https://amybo.org', s.body.wake, s.body.collectionKey).split('/zotero/sync/')[1]).to, `https://www.zotero.org/mylibrary/collections/${CK}`);
+	w.z.user.collections.clear();
+	const again = await call(w, server.postStart, { key: USER_KEY });
+	assert.equal(again.body.collectionKey, null);
+	assert.equal(wl.openZoteroLink('https://amybo.org', again.body.wake, again.body.collectionKey), `https://amybo.org/zotero/sync/#wake=${again.body.wake}`);
+});
+
+test('wake from the slow tier: a dormant person is checked at the next run, then every 5 minutes for the hour', async () => {
+	const w = world();
+	const s = await call(w, server.postStart, { key: USER_KEY });
+	const t0 = Date.parse('2026-12-10T09:00:00Z');
+	await run(w, { now: () => t0 });
+	due(w);
+	await run(w, { now: () => t0 + 8 * DAY });
+	assert.equal(person(w).next_due, t0 + 8 * DAY + 360 * MIN, 'dormant: every 6 hours');
+	const tw = t0 + 8 * DAY + 10 * MIN;
+	assert.equal((await call(w, server.postWake, { wake: s.body.wake }, { now: () => tw })).body.woken, true);
+	assert.equal(person(w).next_due, 0, 'due at the next cron run');
+	const r = await run(w, { now: () => tw + 3 * MIN });
+	assert.equal(r.people.length, 1);
+	assert.equal(person(w).next_due, tw + 8 * MIN, 'straight back on 5-minute checks');
+	due(w);
+	await run(w, { now: () => tw + 61 * MIN });
+	assert.equal(person(w).next_due, tw + 121 * MIN, 'an hour after the wake with no change: hourly, not dormant');
 });
