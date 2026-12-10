@@ -423,9 +423,9 @@ test('a collection made after signing up is found; until then the person waits',
 
 // ---------- the page's API ----------
 
-async function call(w, fn, body) {
-	const request = new Request('https://amybo.org/api/zotero/x', { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': '192.0.2.7' }, body: JSON.stringify(body) });
-	const res = await server.handle(fn, { fetch: w.z.fetch })({ request, env: w.env });
+async function call(w, fn, body, o = {}) {
+	const request = new Request('https://amybo.org/api/zotero/x', { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': o.ip ?? '192.0.2.7' }, body: JSON.stringify(body) });
+	const res = await server.handle(fn, { fetch: w.z.fetch, now: o.now })({ request, env: w.env });
 	return { status: res.status, body: await res.json() };
 }
 
@@ -604,4 +604,87 @@ test('the per-run caps: 20 people and the request budget, people with recent cha
 	const small = await runZoteroSync(w.env, { fetch, budget: 4 }); // one group request, then three people
 	assert.equal(small.requests, 4);
 	assert.deepEqual(asked, [2000, 2001, 2002]);
+});
+
+// ---------- "I'm adding papers": the wake link ----------
+
+test('wake: makes the person due now and active for an hour; each change Zotero reports extends it', async () => {
+	const w = world();
+	const s = await call(w, server.postStart, { key: USER_KEY });
+	assert.match(s.body.wake, /^[A-Za-z0-9_-]{30,}$/, 'Start answers a wake token');
+	assert.notEqual(s.body.wake, s.body.token, 'not the stop token');
+	assert.equal(person(w).wake_hash, await core.wakeHash(s.body.wake), 'stored only as a hash');
+	assert.ok(!JSON.stringify(person(w)).includes(s.body.wake));
+	const t0 = Date.parse('2026-12-10T09:00:00Z');
+	await run(w, { now: () => t0 }); // first sync
+	// An hour and a half later the person is idle, next due on the hour.
+	w.DB.raw.prepare('UPDATE zotero_people SET next_due = ? WHERE user_id = ?').run(t0 + 2 * HOUR, U);
+	const t1 = t0 + 90 * MIN;
+	const r = await call(w, server.postWake, { wake: s.body.wake }, { now: () => t1 });
+	assert.deepEqual(r.body, { ok: true, woken: true }, 'the answer names nobody');
+	assert.equal(person(w).next_due, 0, 'due at the next cron run');
+	assert.equal(person(w).last_change_at, t1);
+	const rr = await run(w, { now: () => t1 + 2 * MIN }); // the next cron run: a 304
+	assert.equal(rr.people.length, 1);
+	assert.equal(person(w).next_due, t1 + 7 * MIN, 'then every 5 minutes');
+	// A change 50 minutes after the wake extends the hour from there.
+	addPaper(w);
+	due(w);
+	await run(w, { now: () => t1 + 50 * MIN });
+	assert.equal(person(w).last_change_at, t1 + 50 * MIN);
+	due(w);
+	await run(w, { now: () => t1 + 100 * MIN });
+	assert.equal(person(w).next_due, t1 + 105 * MIN, 'still active 100 minutes after the wake');
+	due(w);
+	await run(w, { now: () => t1 + 110 * MIN });
+	assert.equal(person(w).next_due, t1 + 170 * MIN, 'an hour after the last change: hourly');
+});
+
+test('wake: per person only; no way to wake or find anyone else; Stop ends it; the stop and wake tokens do not mix', async () => {
+	const w = world();
+	const s = await call(w, server.postStart, { key: USER_KEY });
+	const enc = await core.encryptKey(SECRET, 'Rother0readonly0key00001');
+	w.DB.raw.prepare("INSERT INTO zotero_people (user_id, username, display_name, key_enc, wake_hash, status, next_due, created_at, updated_at) VALUES (4242, 'o', 'Other', ?, ?, 'active', 999, 'x', 'x')").run(enc, await core.wakeHash('other0wake0token0000000000000001'));
+	const other = () => w.DB.raw.prepare('SELECT * FROM zotero_people WHERE user_id = 4242').get();
+	for (const [wake, status] of [['', 400], ['short', 400], ['x'.repeat(65), 400], ['../../../users', 400], [s.body.token, 404], ['A'.repeat(32), 404]]) {
+		const r = await call(w, server.postWake, { wake });
+		assert.equal(r.status, status, `wake ${JSON.stringify(wake).slice(0, 20)}`);
+		assert.equal(r.body.ok, false);
+		assert.ok(!/4242|Other|Example/.test(JSON.stringify(r.body)), 'names nobody');
+	}
+	assert.equal((await call(w, server.postWake, { user_id: 4242 })).status, 400, 'no other way to name a person');
+	assert.equal(other().next_due, 999, 'the other person untouched');
+	assert.equal(other().last_change_at, null);
+	assert.equal(person(w).last_change_at, null, 'and nobody was woken by the bad tries');
+	// The wake token cannot stop or read status.
+	assert.equal((await call(w, server.postStop, { token: s.body.wake })).body.already, true);
+	assert.equal(person(w).status, 'active');
+	assert.equal((await call(w, server.postStatus, { token: s.body.wake })).body.status, 'unknown');
+	// After Stop, the link wakes nothing.
+	await call(w, server.postStop, { token: s.body.token });
+	assert.equal(person(w).wake_hash, null);
+	assert.equal((await call(w, server.postWake, { wake: s.body.wake })).status, 404);
+	// Starting again gives a new link; the old one is dead.
+	const again = await call(w, server.postStart, { key: USER_KEY });
+	assert.equal((await call(w, server.postWake, { wake: s.body.wake })).status, 404);
+	assert.equal((await call(w, server.postWake, { wake: again.body.wake })).body.woken, true);
+});
+
+test('wake: at most once a minute per person, and limited per address', async () => {
+	const w = world();
+	const s = await call(w, server.postStart, { key: USER_KEY });
+	const t = Date.parse('2026-12-10T09:00:00Z');
+	assert.equal((await call(w, server.postWake, { wake: s.body.wake }, { now: () => t, ip: '192.0.2.10' })).body.woken, true);
+	w.DB.raw.prepare('UPDATE zotero_people SET next_due = 123, last_change_at = 5 WHERE user_id = ?').run(U);
+	const soon = await call(w, server.postWake, { wake: s.body.wake }, { now: () => t + 59_999, ip: '192.0.2.10' });
+	assert.equal(soon.status, 200);
+	assert.deepEqual(soon.body, { ok: true, woken: false, already: true, retryInSeconds: 1 });
+	assert.equal(person(w).next_due, 123, 'a second wake within the minute does nothing');
+	assert.equal(person(w).last_change_at, 5);
+	assert.equal((await call(w, server.postWake, { wake: s.body.wake }, { now: () => t + 60_000, ip: '192.0.2.10' })).body.woken, true, 'a minute later it works again');
+	assert.equal(person(w).next_due, 0);
+	// Guessing tokens from one address runs into the per-address limit.
+	let last;
+	for (let i = 0; i <= server.MAX_CHECKS_PER_HOUR; i++) last = await call(w, server.postWake, { wake: `guess${String(i).padStart(27, '0')}` }, { ip: '192.0.2.99' });
+	assert.equal(last.status, 429);
 });

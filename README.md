@@ -147,6 +147,13 @@ they press Stop on that page or delete the key at zotero.org.
   recorded in `zotero_people.last_change_at` (migration `0019`), so each change starts the hour again. A check with
   nothing changed is one request answered 304 and reads no item rows from D1. At most 20 people and
   `ZOTERO_MAX_REQUESTS` a run, people with recent changes first, then the longest overdue.
+- **"I'm adding papers" (wake):** Start syncing also answers a wake token, shown as a bookmarkable link
+  (`/zotero/sync/#wake=<token>`, in the fragment so it never reaches a server log) and a button. `POST /api/zotero/wake`
+  makes that one person due at once and active (`last_change_at` = now), so the next cron run, within 5 minutes, checks
+  them first and then every 5 minutes for the hour. The token is 24 random bytes, stored only as a hash
+  (`wake_hash`, migration `0020`), can do nothing else (not stop, not read status), is replaced on a new Start and
+  deleted on Stop; the answer names nobody. At most one wake a minute per person (`woken_at`), plus the per-address limit.
+  The check runs in the cron Worker, which alone holds the group key, so a wake is "within 5 minutes", not instant.
 - **Push (off by default):** the `ZoteroStream` Durable Object (`workers/cron/stream.ts`, logic in `src/zotero/stream.ts`, SQLite-backed as
   the Workers Free plan requires) keeps one WebSocket to Zotero's [streaming API](https://www.zotero.org/support/dev/web_api/v3/streaming_api)
   with each person's key subscribed to their own library only. A `topicUpdated` runs that person's sync 30 s after the last

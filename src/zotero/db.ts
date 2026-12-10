@@ -22,6 +22,9 @@ export interface PersonRow {
 	last_error: string | null;
 	/** Epoch ms of the last check that found a change (migration 0019): drives the adaptive schedule. */
 	last_change_at?: number | null;
+	/** The wake token's hash and the last wake (migration 0020). */
+	wake_hash?: string | null;
+	woken_at?: number | null;
 }
 export interface ItemRow {
 	user_id: number;

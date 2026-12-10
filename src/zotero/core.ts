@@ -353,3 +353,4 @@ export async function hashHex(text: string): Promise<string> {
 }
 export const keyHash = (key: string) => hashHex(`amybo-zotero-key-id:${key}`);
 export const stopHash = (token: string) => hashHex(`amybo-zotero-stop:${token}`);
+export const wakeHash = (token: string) => hashHex(`amybo-zotero-wake:${token}`);

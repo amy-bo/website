@@ -1,16 +1,21 @@
 ---
 // amybo.org/zotero/sync/: start (once) or stop the automatic copy of a person's "AMYBO closed" papers, details only,
 // into the AMYBO Zotero group. API: src/zotero/server.ts. Nothing is stored in the browser unless the person ticks
-// "Keep the Stop button on this browser" (one localStorage entry: the stop token, never the key).
+// "Keep the Stop button on this browser" (localStorage: the stop token and the wake token, never the key).
+// The wake link (#wake=..., in the fragment so it never reaches a server log) is the bookmarkable "I'm adding papers".
 // The wording is a DRAFT for Martin's approval (9 Dec 2026).
 interface Props { contactHref: string }
 const { contactHref } = Astro.props;
 ---
 <div class="zs not-content" id="zs-box" data-contact={contactHref}>
+	<div class="panel" id="zs-wake" hidden tabindex="-1" role="status">
+		<p><strong id="zs-wake-title">Checking your papers…</strong></p>
+		<p id="zs-wake-detail"></p>
+	</div>
 	<div class="panel" id="zs-remembered" hidden tabindex="-1">
 		<p><strong id="zs-remembered-title">Your papers are syncing.</strong></p>
 		<p id="zs-remembered-detail"></p>
-		<p class="row"><button type="button" class="danger" id="zs-stop-token">Stop syncing</button> <button type="button" class="plain" id="zs-forget">Forget this browser</button></p>
+		<p class="row"><button type="button" class="submit" id="zs-wake-stored" hidden>I'm adding papers</button> <button type="button" class="danger" id="zs-stop-token">Stop syncing</button> <button type="button" class="plain" id="zs-forget">Forget this browser</button></p>
 	</div>
 
 	<form class="step" id="zs-form" novalidate>
@@ -40,6 +45,9 @@ const { contactHref } = Astro.props;
 	<div class="panel" id="zs-done" hidden tabindex="-1" role="status">
 		<p><strong>Done. Your AMYBO closed papers will sync automatically, starting within a few minutes.</strong> You don't need to come back here.</p>
 		<p id="zs-done-link"></p>
+		<p id="zs-done-wake"></p>
+		<p class="row"><button type="button" class="submit" id="zs-wake-now">I'm adding papers</button></p>
+		<p class="help" id="zs-wake-now-result" role="status" aria-live="polite"></p>
 	</div>
 
 	<section class="stop" aria-labelledby="zs-stop-h">
@@ -56,6 +64,8 @@ const { contactHref } = Astro.props;
 <script>
 	const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 	const STORE = 'amybo_zotero_stop';
+	const WAKE_STORE = 'amybo_zotero_wake';
+	let wakeToken: string | null = null;
 	const keyInput = $<HTMLInputElement>('zs-key');
 	const result = $('zs-result');
 	const check = $<HTMLButtonElement>('zs-check');
@@ -75,6 +85,7 @@ const { contactHref } = Astro.props;
 	const list = (items: string[]) => `<ul>${items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>`;
 	const tokenFromUrl = new URLSearchParams(location.search).get('stop');
 	const stored = () => { try { return localStorage.getItem(STORE); } catch { return null; } };
+	const forgetAll = () => { try { localStorage.removeItem(STORE); localStorage.removeItem(WAKE_STORE); } catch {} };
 
 	$('zs-show').addEventListener('click', (e) => {
 		const show = keyInput.type === 'password';
@@ -86,7 +97,7 @@ const { contactHref } = Astro.props;
 	async function showRemembered(token: string) {
 		try {
 			const s = await post<{ status: string; name?: string; lastSync?: string; lastError?: string; counts?: Record<string, number> }>('/api/zotero/status', { token });
-			if (s.status === 'unknown' || s.status === 'stopped') { try { localStorage.removeItem(STORE); } catch {} if (tokenFromUrl) $('zs-stop-result').textContent = 'Syncing is already stopped.'; return; }
+			if (s.status === 'unknown' || s.status === 'stopped') { forgetAll(); if (tokenFromUrl) $('zs-stop-result').textContent = 'Syncing is already stopped.'; return; }
 			const c = s.counts ?? {};
 			$('zs-remembered-title').textContent = s.status === 'revoked' ? 'Syncing has stopped: Zotero no longer accepts your key.' : s.status === 'no-collection' ? 'Syncing is on, but there is no AMYBO closed collection yet.' : `${s.name ? `${s.name}, your` : 'Your'} papers are syncing.`;
 			$('zs-remembered-detail').textContent = [
@@ -102,18 +113,43 @@ const { contactHref } = Astro.props;
 	const remembered = tokenFromUrl || stored();
 	if (remembered) showRemembered(remembered);
 
+	// "I'm adding papers": a check within 5 minutes, then every 5 minutes for the next hour.
+	const WAKE_OK = 'Your papers will be checked within 5 minutes, then every 5 minutes for the next hour. Each change you make keeps it going.';
+	async function wake(token: string): Promise<string> {
+		const r = await post<{ woken: boolean; retryInSeconds?: number }>('/api/zotero/wake', { wake: token });
+		return r.woken ? WAKE_OK : `Already done a moment ago: ${WAKE_OK}`;
+	}
+	const wakeFromUrl = new URLSearchParams(location.hash.slice(1)).get('wake');
+	if (wakeFromUrl) {
+		$('zs-wake').hidden = false;
+		wake(wakeFromUrl)
+			.then((t) => { $('zs-wake-title').textContent = "Thanks: you're adding papers."; $('zs-wake-detail').textContent = t; })
+			.catch((e) => { $('zs-wake-title').textContent = 'That did not work.'; $('zs-wake-detail').textContent = (e as Error).message; });
+	}
+	const storedWake = () => { try { return localStorage.getItem(WAKE_STORE); } catch { return null; } };
+	if (storedWake()) $('zs-wake-stored').hidden = false;
+	$('zs-wake-stored').addEventListener('click', async () => {
+		const t = storedWake();
+		if (!t) return;
+		try { $('zs-remembered-detail').textContent = await wake(t); } catch (e) { $('zs-remembered-detail').textContent = (e as Error).message; }
+	});
+	$('zs-wake-now').addEventListener('click', async () => {
+		if (!wakeToken) return;
+		try { $('zs-wake-now-result').textContent = await wake(wakeToken); } catch (e) { $('zs-wake-now-result').textContent = (e as Error).message; }
+	});
+
 	$('zs-stop-token').addEventListener('click', async () => {
 		const token = tokenFromUrl || stored();
 		if (!token) return;
 		try {
 			await post('/api/zotero/stop', { token });
-			try { localStorage.removeItem(STORE); } catch {}
+			forgetAll();
 			$('zs-remembered-title').textContent = 'Stopped. Nothing more will sync, and we have deleted our copy of your key.';
 			$('zs-remembered-detail').textContent = 'What is already in the group stays. You can also delete the key at zotero.org/settings/keys.';
 			$('zs-stop-token').hidden = true;
 		} catch (e) { $('zs-remembered-detail').textContent = (e as Error).message; }
 	});
-	$('zs-forget').addEventListener('click', () => { try { localStorage.removeItem(STORE); } catch {} $('zs-remembered').hidden = true; });
+	$('zs-forget').addEventListener('click', () => { forgetAll(); $('zs-remembered').hidden = true; });
 
 	$('zs-stop-key').addEventListener('click', async () => {
 		const out = $('zs-stop-result');
@@ -121,7 +157,7 @@ const { contactHref } = Astro.props;
 		if (!key) { out.textContent = 'Paste your key in the box at the top first.'; keyInput.focus(); return; }
 		try {
 			const r = await post<{ already?: boolean }>('/api/zotero/stop', { key });
-			try { localStorage.removeItem(STORE); } catch {}
+			forgetAll();
 			out.textContent = r.already ? 'That key was not syncing anything.' : 'Stopped. We have deleted our copy of your key; what is already in the group stays.';
 		} catch (e) { out.textContent = (e as Error).message; }
 	});
@@ -170,8 +206,11 @@ const { contactHref } = Astro.props;
 		const btn = $<HTMLButtonElement>('zs-start');
 		btn.disabled = true;
 		try {
-			const r = await post<{ token: string }>('/api/zotero/start', { key: keyInput.value.trim() });
-			if ($<HTMLInputElement>('zs-remember').checked) { try { localStorage.setItem(STORE, r.token); } catch {} }
+			const r = await post<{ token: string; wake: string }>('/api/zotero/start', { key: keyInput.value.trim() });
+			if ($<HTMLInputElement>('zs-remember').checked) { try { localStorage.setItem(STORE, r.token); localStorage.setItem(WAKE_STORE, r.wake); } catch {} }
+			wakeToken = r.wake;
+			const wakeLink = `${location.origin}/zotero/sync/#wake=${encodeURIComponent(r.wake)}`;
+			$('zs-done-wake').innerHTML = `Adding several papers? Papers are normally checked within the hour. Bookmark this link and open it when you start: <a href="${esc(wakeLink)}">I'm adding papers</a>. For the next hour they are then checked every 5 minutes. It can only do that: it cannot stop or change anything.`;
 			const link = `${location.origin}/zotero/sync/?stop=${encodeURIComponent(r.token)}`;
 			$('zs-done-link').innerHTML = `To stop later from any browser, bookmark this link: <a href="${esc(link)}">your Stop link</a>. Or just delete the key at zotero.org/settings/keys.`;
 			preview.hidden = true;

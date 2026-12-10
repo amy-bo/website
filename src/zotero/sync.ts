@@ -394,7 +394,7 @@ class Run {
 			rep.left = pending.length;
 			if (e instanceof RevokedError) {
 				rep.status = 'revoked';
-				await updatePerson(this.db, p.user_id, { status: 'revoked', stop_reason: `Zotero refused the key: ${e.message}`, key_enc: null, key_hash: null, pending: null });
+				await updatePerson(this.db, p.user_id, { status: 'revoked', stop_reason: `Zotero refused the key: ${e.message}`, key_enc: null, key_hash: null, wake_hash: null, pending: null });
 				await log(this.db, p.user_id, 'revoked', e.message);
 				await notifyAdmin(this.env, `Zotero sync stopped for ${rep.name}`, [
 					`Zotero refused ${rep.name}'s key (user ${p.user_id}): ${e.message}.`,

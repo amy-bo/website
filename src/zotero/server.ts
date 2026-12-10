@@ -4,18 +4,23 @@
 //   POST /api/zotero/start  {key}            start syncing: the key is stored encrypted; answers a stop token
 //   POST /api/zotero/stop   {token} | {key}  stop: the key is deleted at once
 //   POST /api/zotero/status {token}          whether it is syncing, and how far it has got
+//   POST /api/zotero/wake   {wake}           "I'm adding papers": check this person at the next cron run (within 5
+//                                            minutes) and every 5 minutes for the next hour. At most once a minute.
 // Requests are JSON only (a cross-site form cannot send them) and limited per address.
 import { notifyEmail } from '../../eventsandeye/src/env';
 import { randomToken } from '../../eventsandeye/src/util';
 import { ZoteroClient, ZoteroHttpError, ZoteroPause } from './api';
-import { checkAccess, COLLECTION_NAME, encryptKey, findGroupCopy, isKeyShape, type KeyInfo, keyHash, stopHash, ZoteroUserError, type ZoteroData, hashHex } from './core';
+import { checkAccess, COLLECTION_NAME, encryptKey, findGroupCopy, isKeyShape, type KeyInfo, keyHash, stopHash, wakeHash, ZoteroUserError, type ZoteroData, hashHex } from './core';
 import { getPerson, indexLookup, indexSize, log, nowIso, type PersonRow } from './db';
 import { findCollections, type ZoteroEnv } from './sync';
 
 export type Ctx = EventContext<ZoteroEnv, string, Record<string, unknown>>;
 export interface ServerOptions {
 	fetch?: typeof fetch;
+	now?: () => number;
 }
+/** A person can wake their sync at most this often. */
+export const WAKE_EVERY_MS = 60_000;
 /** Key checks and sign-ups per address per hour. */
 export const MAX_CHECKS_PER_HOUR = 30;
 /** Papers listed on the page (the sync itself has no limit). */
@@ -126,9 +131,11 @@ export async function postStart(ctx: Ctx, o: ServerOptions) {
 	if (!access.ok) throw new ZoteroUserError(`This key can't be used yet. ${access.problems.join(' ')}`);
 	const db = ctx.env.DB;
 	const token = randomToken(24);
+	// The wake token: its own secret, so a bookmarked "I'm adding papers" link can never stop the sync.
+	const wake = randomToken(24);
 	const now = nowIso();
 	const set = {
-		username: info.username ?? null, display_name: info.displayName ?? null, key_enc: await encryptKey(ctx.env.ZOTERO_KEY_SECRET, key), key_hash: await keyHash(key), stop_hash: await stopHash(token),
+		username: info.username ?? null, display_name: info.displayName ?? null, key_enc: await encryptKey(ctx.env.ZOTERO_KEY_SECRET, key), key_hash: await keyHash(key), stop_hash: await stopHash(token), wake_hash: await wakeHash(wake),
 		collection_key: collections[0]?.key ?? null, status: collections.length ? 'active' : 'no-collection',
 	};
 	// A key already used by someone else's row cannot happen (keys belong to one user), but a re-used key from an earlier
@@ -142,8 +149,9 @@ export async function postStart(ctx: Ctx, o: ServerOptions) {
 			lib_version = CASE WHEN zotero_people.collection_key IS excluded.collection_key THEN zotero_people.lib_version ELSE 0 END`)
 		.bind(info.userID, set.username, set.display_name, set.key_enc, set.key_hash, set.stop_hash, set.collection_key, set.status, now, now)
 		.run();
+	await db.prepare('UPDATE zotero_people SET wake_hash = ?, woken_at = NULL WHERE user_id = ?').bind(set.wake_hash, info.userID).run();
 	await log(db, info.userID, 'started', `${set.display_name || set.username || info.userID}${collections.length ? '' : ` (no "${COLLECTION_NAME}" collection yet)`}`);
-	return { ok: true, token, status: set.status, name: set.display_name || set.username || String(info.userID) };
+	return { ok: true, token, wake, status: set.status, name: set.display_name || set.username || String(info.userID) };
 }
 
 async function personFor(ctx: Ctx, body: Record<string, unknown>): Promise<PersonRow | null> {
@@ -158,7 +166,7 @@ export async function postStop(ctx: Ctx) {
 	await limit(ctx);
 	const p = await personFor(ctx, body);
 	if (!p || !p.key_enc) return { ok: true, stopped: true, already: true };
-	await ctx.env.DB.prepare("UPDATE zotero_people SET status = 'stopped', stop_reason = 'stopped by the person', key_enc = NULL, key_hash = NULL, stop_hash = NULL, pending = NULL, updated_at = ? WHERE user_id = ?").bind(nowIso(), p.user_id).run();
+	await ctx.env.DB.prepare("UPDATE zotero_people SET status = 'stopped', stop_reason = 'stopped by the person', key_enc = NULL, key_hash = NULL, stop_hash = NULL, wake_hash = NULL, pending = NULL, updated_at = ? WHERE user_id = ?").bind(nowIso(), p.user_id).run();
 	await log(ctx.env.DB, p.user_id, 'stopped', 'pressed Stop syncing');
 	return { ok: true, stopped: true };
 }
@@ -169,4 +177,29 @@ export async function postStatus(ctx: Ctx) {
 	if (!p) return { ok: true, status: 'unknown' };
 	const counts = ((await ctx.env.DB.prepare('SELECT state, COUNT(*) AS n FROM zotero_items WHERE user_id = ? GROUP BY state').bind(p.user_id).all<{ state: string; n: number }>()).results ?? []).reduce((a: Record<string, number>, r: { state: string; n: number }) => ((a[r.state] = r.n), a), {} as Record<string, number>);
 	return { ok: true, status: p.status, name: p.display_name || p.username, lastSync: p.last_ok_at, lastError: p.last_error, counts };
+}
+
+/**
+ * "I'm adding papers": the person's wake link or button. Makes them due now and active, so the cron (every 5 minutes)
+ * checks them at its next run, people with recent activity first, and every ZOTERO_ACTIVE_MINUTES for the next
+ * ZOTERO_ACTIVE_WINDOW_MINUTES; each change Zotero then reports extends that. Only the wake token's holder can wake that
+ * one person: the token is random (24 bytes), stored only as a hash, and the answer names nobody. At most once a minute
+ * per person, plus the per-address limit. The check itself runs in the cron Worker, which alone holds the group key.
+ */
+export async function postWake(ctx: Ctx, o: ServerOptions = {}) {
+	const body = await readBody(ctx.request);
+	await limit(ctx);
+	const token = typeof body.wake === 'string' ? body.wake : '';
+	if (!/^[A-Za-z0-9_-]{20,64}$/.test(token)) throw new ZoteroUserError('That link is not complete. Open the whole link again.');
+	const now = (o.now ?? Date.now)();
+	const db = ctx.env.DB;
+	const hash = await wakeHash(token);
+	const woke = await db
+		.prepare("UPDATE zotero_people SET last_change_at = ?, next_due = 0, woken_at = ?, updated_at = ? WHERE wake_hash = ? AND key_enc IS NOT NULL AND status IN ('active', 'no-collection') AND (woken_at IS NULL OR woken_at <= ?) RETURNING user_id")
+		.bind(now, now, nowIso(), hash, now - WAKE_EVERY_MS)
+		.first<{ user_id: number }>();
+	if (woke) return { ok: true, woken: true };
+	const known = await db.prepare("SELECT woken_at FROM zotero_people WHERE wake_hash = ? AND key_enc IS NOT NULL AND status IN ('active', 'no-collection')").bind(hash).first<{ woken_at: number | null }>();
+	if (!known) throw new ZoteroUserError('This link does not wake anything: syncing may have stopped, or it was started again with a new link.', 404);
+	return { ok: true, woken: false, already: true, retryInSeconds: Math.max(1, Math.ceil(((known.woken_at ?? 0) + WAKE_EVERY_MS - now) / 1000)) };
 }
