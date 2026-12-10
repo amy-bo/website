@@ -80,7 +80,7 @@ function world({ configured = true, sync } = {}) {
 	});
 	const DB = d1();
 	for (const f of readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort()) DB.raw.exec(readFileSync(new URL(f, MIGRATIONS), 'utf8'));
-	const env = { DB, DEV_MODE: 'true', TOKEN_SECRET: 'unit-'.repeat(8), NOTIFY_EMAIL: 'hello@amybo.org', SITE_URL: 'https://amybo.org', ZOTERO_GROUP_ID: String(G), ...(configured ? { ZOTERO_GROUP_KEY: GROUP_KEY, ZOTERO_KEY_SECRET: SECRET } : {}) };
+	const env = { DB, DEV_MODE: 'true', TOKEN_SECRET: 'unit-'.repeat(8), NOTIFY_EMAIL: 'hello@amybo.org', SITE_URL: 'https://amybo.org', ZOTERO_GROUP_ID: String(G), ZOTERO_PUSH: 'true', ...(configured ? { ZOTERO_GROUP_KEY: GROUP_KEY, ZOTERO_KEY_SECRET: SECRET } : {}) };
 	const clock = { t: Date.parse('2026-12-09T20:00:00Z') };
 	const kv = new Map();
 	const store = { alarm: null, get: async (k) => structuredClone(kv.get(k)), put: async (k, v) => void kv.set(k, structuredClone(v)), setAlarm: async (t) => void (store.alarm = t) };
@@ -121,6 +121,10 @@ test('without the group key or the secret, push does nothing: no connection, no 
 	off.env.ZOTERO_PUSH = 'false';
 	await off.s.ensure();
 	assert.equal(off.stream.connects, 0, 'ZOTERO_PUSH = "false" switches it off');
+	const unset = world();
+	delete unset.env.ZOTERO_PUSH;
+	await unset.s.ensure();
+	assert.equal(unset.stream.connects, 0, 'push is off unless ZOTERO_PUSH = "true"');
 });
 
 test('connects, subscribes each person to their own library only, one key at a time, and syncs them once to catch up', async () => {
@@ -345,7 +349,7 @@ test('ZOTERO_DRY_RUN: the sync reads but every write is refused before it leaves
 	assert.match(r.refused[0], /^dry run: POST \/groups\/\d+\/items not sent$/);
 });
 
-test('the cron\'s backup check: with ZOTERO_SYNC_MINUTES = 1440, a synced person is next due a day later', async () => {
+test('the cron\'s backup check with push on: ZOTERO_SYNC_MINUTES = 1440 makes a synced person next due a day later', async () => {
 	const w = world();
 	await signUp(w);
 	w.env.ZOTERO_SYNC_MINUTES = '1440';
@@ -354,6 +358,22 @@ test('the cron\'s backup check: with ZOTERO_SYNC_MINUTES = 1440, a synced person
 	assert.ok(Math.abs(next - (Date.now() + 1440 * 60_000)) < 60_000);
 	assert.equal((await runZoteroSync(w.env, { fetch: w.z.fetch })).why, 'nobody due');
 	const toml = readFileSync(new URL('../workers/cron/wrangler.toml', import.meta.url), 'utf8');
-	assert.match(toml, /ZOTERO_SYNC_MINUTES = "1440"/);
 	assert.match(toml, /new_sqlite_classes = \["ZoteroStream"\]/, 'SQLite-backed: the only kind on the Workers Free plan');
+});
+
+test('push is off by default: wrangler.toml says so, and the cron never addresses the Durable Object', async () => {
+	const toml = readFileSync(new URL('../workers/cron/wrangler.toml', import.meta.url), 'utf8');
+	assert.match(toml, /^ZOTERO_PUSH = "false"$/m);
+	assert.doesNotMatch(toml, /^ZOTERO_SYNC_MINUTES/m, 'no fixed interval: the adaptive schedule');
+	assert.match(toml, /class_name = "ZoteroStream"/, 'the class stays declared, so its migration stays valid');
+	const { ensureStream } = await import('../workers/cron/ensure.ts');
+	const touched = [];
+	const ns = { idFromName: (n) => (touched.push(n), n), get: (id) => (touched.push(id), { fetch: async () => Response.json({ connected: true, subscribed: [] }) }) };
+	const env = { ZOTERO_STREAM: ns, ZOTERO_GROUP_KEY: GROUP_KEY, ZOTERO_KEY_SECRET: SECRET };
+	for (const push of [undefined, 'false', 'no', 'TRUE']) {
+		await ensureStream({ ...env, ZOTERO_PUSH: push });
+		assert.deepEqual(touched, [], `ZOTERO_PUSH = ${push}: not started`);
+	}
+	await ensureStream({ ...env, ZOTERO_PUSH: 'true' });
+	assert.ok(touched.length > 0, 'started once push is on');
 });

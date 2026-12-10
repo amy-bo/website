@@ -11,7 +11,7 @@ import { FakeZotero, Library } from './helpers/zotero-fake.mjs';
 
 register('./helpers/ts-resolve.mjs', import.meta.url);
 const core = await import('../src/zotero/core.ts');
-const { runZoteroSync } = await import('../src/zotero/sync.ts');
+const { runZoteroSync, schedule, isActive, intervalMs } = await import('../src/zotero/sync.ts');
 const server = await import('../src/zotero/server.ts');
 
 const FX = JSON.parse(readFileSync(new URL('./fixtures/zotero/libraries.json', import.meta.url), 'utf8'));
@@ -499,4 +499,109 @@ test('page: key checks are limited per address', async () => {
 	let last;
 	for (let i = 0; i <= server.MAX_CHECKS_PER_HOUR; i++) last = await call(w, server.postCheck, { key: 'X'.repeat(24) });
 	assert.equal(last.status, 429);
+});
+
+// ---------- adaptive polling (Martin, 10 Dec 2026) ----------
+
+const MIN = 60_000, HOUR = 60 * MIN;
+
+test('schedule: every 5 minutes until an hour passes with no change, then hourly; idle at exactly the hour', () => {
+	const s = schedule({});
+	assert.deepEqual(s, { activeMs: 5 * MIN, idleMs: 60 * MIN, windowMs: 60 * MIN, fixedMs: null });
+	const now = Date.parse('2026-12-10T12:00:00Z');
+	assert.equal(intervalMs(s, now, now), 5 * MIN, 'changed just now: active');
+	assert.equal(intervalMs(s, now - HOUR + 1, now), 5 * MIN, 'one millisecond inside the hour: active');
+	assert.equal(isActive(s, now - HOUR, now), false, 'exactly an hour: idle');
+	assert.equal(intervalMs(s, now - HOUR, now), 60 * MIN);
+	assert.equal(intervalMs(s, now - 24 * HOUR, now), 60 * MIN, 'long ago: idle');
+	assert.equal(intervalMs(s, null, now), 60 * MIN, 'never changed: idle');
+	assert.equal(intervalMs(s, 0, now), 60 * MIN);
+	// Configurable, and bad values fall back to the defaults.
+	const c = schedule({ ZOTERO_ACTIVE_MINUTES: '2', ZOTERO_IDLE_MINUTES: '30', ZOTERO_ACTIVE_WINDOW_MINUTES: '20' });
+	assert.equal(intervalMs(c, now - 20 * MIN + 1, now), 2 * MIN);
+	assert.equal(intervalMs(c, now - 20 * MIN, now), 30 * MIN);
+	assert.deepEqual(schedule({ ZOTERO_ACTIVE_MINUTES: 'x', ZOTERO_IDLE_MINUTES: '0', ZOTERO_ACTIVE_WINDOW_MINUTES: '-1' }), s);
+	// ZOTERO_SYNC_MINUTES: one interval for everyone (with push on, the daily backup).
+	const f = schedule({ ZOTERO_SYNC_MINUTES: '1440' });
+	assert.equal(intervalMs(f, now, now), 1440 * MIN);
+	assert.equal(intervalMs(f, null, now), 1440 * MIN);
+});
+
+test('schedule in a run: a change makes the person active for an hour, each change extends it, then hourly', async () => {
+	const w = world();
+	await signUp(w);
+	const t0 = Date.parse('2026-12-10T09:00:00Z');
+	const at = (t) => run(w, { now: () => t });
+	await at(t0); // the first sync: Zotero answers 200
+	assert.equal(person(w).last_change_at, t0, 'a 200 records the change');
+	assert.equal(person(w).next_due, t0 + 5 * MIN);
+	assert.equal((await at(t0 + 5 * MIN - 1)).why, 'nobody due');
+	await at(t0 + 5 * MIN); // 304
+	assert.equal(person(w).last_change_at, t0, 'a 304 is not a change');
+	assert.equal(person(w).next_due, t0 + 10 * MIN, 'still active: 5 minutes');
+	// Another change at 40 minutes: the hour starts again from there.
+	addPaper(w);
+	due(w);
+	const t1 = t0 + 40 * MIN;
+	assert.equal((await at(t1)).people[0].created.length, 1);
+	assert.equal(person(w).last_change_at, t1, 'each change extends the hour');
+	due(w);
+	await at(t0 + 70 * MIN); // past t0's hour, inside t1's
+	assert.equal(person(w).next_due, t0 + 75 * MIN, 'still active thanks to the second change');
+	due(w);
+	await at(t1 + HOUR - 1);
+	assert.equal(person(w).next_due, t1 + HOUR - 1 + 5 * MIN, 'just inside the hour: 5 minutes');
+	due(w);
+	await at(t1 + HOUR);
+	assert.equal(person(w).next_due, t1 + HOUR + 60 * MIN, 'an hour with no change: hourly');
+});
+
+test('a 304 reads no item rows from D1; a 200 does', async () => {
+	const w = world();
+	await signUp(w);
+	await run(w);
+	const sql = [];
+	const prepare = w.DB.prepare;
+	w.DB.prepare = (q) => (sql.push(q), prepare(q));
+	due(w);
+	const r = await run(w);
+	assert.equal(r.people.length, 1);
+	assert.equal(r.people[0].unchanged.length + r.people[0].created.length + r.people[0].updated.length, 0);
+	assert.deepEqual(sql.filter((q) => /zotero_items/.test(q)), [], 'no zotero_items query on a 304');
+	assert.equal(sql.filter((q) => /FROM zotero_people/.test(q)).length, 1, 'just the schedule query');
+	// A change: now the mapped rows are needed, and read.
+	addPaper(w);
+	sql.length = 0;
+	due(w);
+	await run(w);
+	assert.ok(sql.some((q) => /FROM zotero_items WHERE user_id/.test(q)), 'a 200 reads the rows');
+});
+
+test('the per-run caps: 20 people and the request budget, people with recent changes first', async () => {
+	const w = world();
+	await signUp(w);
+	await run(w); // fills the group index, so later runs cost one group request (304)
+	const now = Date.now();
+	const enc = await core.encryptKey(SECRET, 'Rother0readonly0key00001');
+	const ins = w.DB.raw.prepare("INSERT INTO zotero_people (user_id, username, display_name, key_enc, collection_key, status, lib_version, next_due, last_change_at, created_at, updated_at) VALUES (?, 'p', 'P', ?, 'COLL0001', 'active', 5, ?, ?, 'x', 'x')");
+	// 20 idle people, long overdue; 5 active people, only just due.
+	for (let i = 0; i < 20; i++) ins.run(1000 + i, enc, i, now - 3 * HOUR);
+	for (let i = 0; i < 5; i++) ins.run(2000 + i, enc, now - 5 + i, now - 10 * MIN);
+	const asked = [];
+	const fetch = async (url, init) => {
+		const m = /\/users\/(\d+)\//.exec(url);
+		if (m && Number(m[1]) !== U) { asked.push(Number(m[1])); return new Response(null, { status: 304, headers: { 'Last-Modified-Version': '5' } }); }
+		return w.z.fetch(url, init);
+	};
+	const r = await runZoteroSync(w.env, { fetch });
+	assert.equal(r.people.length, 20, 'at most 20 people a run');
+	assert.deepEqual(r.people.slice(0, 5).map((p) => p.userId), [2000, 2001, 2002, 2003, 2004], 'active people first');
+	assert.deepEqual(r.people.slice(5).map((p) => p.userId), Array.from({ length: 15 }, (_, i) => 1000 + i), 'then the longest overdue');
+	// When the request budget bites first, it is still the active people who are checked.
+	w.DB.raw.exec('UPDATE zotero_people SET next_due = 0 WHERE user_id >= 1000 AND user_id < 2000');
+	w.DB.raw.exec('UPDATE zotero_people SET next_due = 1 WHERE user_id >= 2000');
+	asked.length = 0;
+	const small = await runZoteroSync(w.env, { fetch, budget: 4 }); // one group request, then three people
+	assert.equal(small.requests, 4);
+	assert.deepEqual(asked, [2000, 2001, 2002]);
 });

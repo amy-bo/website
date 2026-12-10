@@ -132,8 +132,8 @@ People apply at [amybo.org/remote](https://amybo.org/remote/) (amy.bo/remote red
 
 A one-time sign-up: a member pastes a **read-only** Zotero key (own library + notes, no write, no files), and from then on
 every paper in their My Library collection **AMYBO closed** into the AMYBO group library
-(`ZOTERO_GROUP_ID`, 6719845), about 30 seconds after they change it, until they press Stop on that page or delete the key
-at zotero.org.
+(`ZOTERO_GROUP_ID`, 6719845), within about 5 minutes while they are adding papers and within the hour otherwise, until
+they press Stop on that page or delete the key at zotero.org.
 
 - **What goes:** item fields, creators, abstract, DOI, tags, child notes, and PDF highlights and comments as one child
   note. Every copy gets the tag `Closed Access`. **Never** files or attachments (not read, never sent).
@@ -141,7 +141,13 @@ at zotero.org.
   drag leaves, as on Martin's first 50), or by `owl:sameAs` on the group item (what this sync writes, so Zotero desktop
   treats them as linked items and a later drag by hand makes no second copy). The same DOI or title without a link is
   reported and left alone.
-- **Push:** the `ZoteroStream` Durable Object (`workers/cron/stream.ts`, logic in `src/zotero/stream.ts`, SQLite-backed as
+- **Adaptive polling (the default):** the cron Worker runs every 5 minutes and checks a person every
+  `ZOTERO_ACTIVE_MINUTES` (5) while their library has changed within the last `ZOTERO_ACTIVE_WINDOW_MINUTES` (60), and
+  every `ZOTERO_IDLE_MINUTES` (60) otherwise. A change is a check Zotero answers 200 (the library version went up); it is
+  recorded in `zotero_people.last_change_at` (migration `0019`), so each change starts the hour again. A check with
+  nothing changed is one request answered 304 and reads no item rows from D1. At most 20 people and
+  `ZOTERO_MAX_REQUESTS` a run, people with recent changes first, then the longest overdue.
+- **Push (off by default):** the `ZoteroStream` Durable Object (`workers/cron/stream.ts`, logic in `src/zotero/stream.ts`, SQLite-backed as
   the Workers Free plan requires) keeps one WebSocket to Zotero's [streaming API](https://www.zotero.org/support/dev/web_api/v3/streaming_api)
   with each person's key subscribed to their own library only. A `topicUpdated` runs that person's sync 30 s after the last
   change of a burst (at most 3 minutes after the first). A key Zotero refuses closes the whole connection (code 4403), so
@@ -149,10 +155,11 @@ at zotero.org.
   of the next connection. A watchdog alarm every minute runs due syncs, reconnects with backoff, picks up sign-ups and
   stops from D1, and every 2 minutes re-sends one subscription to prove the line is alive (a line left quiet for 10 minutes was found dead
   in testing). Keys are held in memory only.
-  The cron starts the object if it is not running. `ZOTERO_PUSH = "false"` turns it off.
-- **Incremental, with a daily backup:** a sync reads only what changed, with Zotero's `since` versions; nothing changed
-  costs one request (304). The cron also checks each person fully every `ZOTERO_SYNC_MINUTES` (1440: once a day, for
-  anything the stream missed; set 60 with push off). A D1 run lock keeps a push and the cron from syncing at once.
+  Only with `ZOTERO_PUSH = "true"` does the cron start the object; with `"false"` (the default since 10 Dec 2026) it is
+  never addressed, so never created. The class and its migration stay declared, so it can be turned on later.
+- **Incremental:** a sync reads only what changed, with Zotero's `since` versions; nothing changed costs one request
+  (304). With push on, set `ZOTERO_SYNC_MINUTES = "1440"` too: one fixed interval for everyone, so the cron's check
+  becomes a daily backup for anything the stream missed. A D1 run lock keeps a push and the cron from syncing at once.
   `ZOTERO_DRY_RUN = "true"` reads everything and refuses every write before it leaves, for a first look. A first big sync carries on every 5 minutes within `ZOTERO_MAX_REQUESTS`
   (default 35 a run on the Workers free plan, 500 with `PAID_PLAN=true`). Backoff and Retry-After are obeyed; writes carry
   `If-Unmodified-Since-Version` (and `Zotero-Write-Token` on creates).
@@ -165,7 +172,7 @@ at zotero.org.
 
 Code: `src/zotero/` (`core.ts` mapping and matching, `api.ts` Zotero client, `sync.ts` the sync run, `stream.ts` the push,
 `server.ts` the page's API), `workers/cron/stream.ts`, `functions/api/zotero/`, `src/components/zotero/SyncForm.astro`, `src/content/docs/zotero/sync.mdx`, tables in
-`eventsandeye/migrations/0018_zotero_sync.sql`. Tests: `tests/zotero.test.mjs` against an in-memory Zotero
+`eventsandeye/migrations/0018_zotero_sync.sql` and `0019_zotero_adaptive.sql`. Tests: `tests/zotero.test.mjs` against an in-memory Zotero
 (`tests/helpers/zotero-fake.mjs`) loaded with a recorded, sanitised fixture; `tests/zotero-stream.test.mjs` drives the push with a stand-in for
 stream.zotero.org that behaves as the real one does. A read-only dry run against real libraries:
 `node scripts/zotero-dry-run.mjs --hdr <file with "Zotero-API-Key: ...">` (every non-GET is refused before it leaves).

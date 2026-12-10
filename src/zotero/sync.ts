@@ -30,11 +30,19 @@ export interface ZoteroEnv extends EventsEnv {
 	/** 32+ random characters, as a secret on both the Pages project and the cron Worker: encrypts people's keys at rest. */
 	ZOTERO_KEY_SECRET?: string;
 	/**
-	 * Minutes between the cron's full checks of each person's library (default 60). With push (ZOTERO_PUSH, the
-	 * ZoteroStream Durable Object) this is the daily backup check: 1440.
+	 * Adaptive polling (the default): a person whose library changed within the last ZOTERO_ACTIVE_WINDOW_MINUTES (60) is
+	 * checked every ZOTERO_ACTIVE_MINUTES (5), everyone else every ZOTERO_IDLE_MINUTES (60). A check with nothing changed
+	 * is one request that Zotero answers 304.
+	 */
+	ZOTERO_ACTIVE_MINUTES?: string;
+	ZOTERO_IDLE_MINUTES?: string;
+	ZOTERO_ACTIVE_WINDOW_MINUTES?: string;
+	/**
+	 * Optional: one fixed interval for everyone instead of the adaptive schedule. With push on, the cron's check is only a
+	 * backup: set 1440 (once a day).
 	 */
 	ZOTERO_SYNC_MINUTES?: string;
-	/** "false" turns push off: no stream connection, the cron alone (then set ZOTERO_SYNC_MINUTES back to 60). */
+	/** "true" turns push on (the ZoteroStream Durable Object). Off unless set: the cron's adaptive polling alone. */
 	ZOTERO_PUSH?: string;
 	/** "true": read everything, write nothing (every non-GET refused before it leaves, and reported). For a first look. */
 	ZOTERO_DRY_RUN?: string;
@@ -97,6 +105,31 @@ export async function findCollections(client: ZoteroClient, userId: number, key:
 		.sort((a, b) => Number(b.top) - Number(a.top));
 }
 
+/** The cron's schedule: how often a person is checked, from when their library last changed. */
+export interface Schedule {
+	activeMs: number;
+	idleMs: number;
+	windowMs: number;
+	/** ZOTERO_SYNC_MINUTES: one interval for everyone (the adaptive schedule off). */
+	fixedMs: number | null;
+}
+const posNum = (v: string | undefined, d: number) => {
+	const n = Number(v);
+	return v != null && v !== '' && Number.isFinite(n) && n > 0 ? n : d;
+};
+export function schedule(env: ZoteroEnv): Schedule {
+	return {
+		activeMs: posNum(env.ZOTERO_ACTIVE_MINUTES, 5) * 60_000,
+		idleMs: posNum(env.ZOTERO_IDLE_MINUTES, 60) * 60_000,
+		windowMs: posNum(env.ZOTERO_ACTIVE_WINDOW_MINUTES, 60) * 60_000,
+		fixedMs: env.ZOTERO_SYNC_MINUTES ? posNum(env.ZOTERO_SYNC_MINUTES, 60) * 60_000 : null,
+	};
+}
+/** Active: the library changed less than the window ago (at exactly the window, idle). */
+export const isActive = (s: Schedule, lastChangeAt: number | null | undefined, now: number) => lastChangeAt != null && lastChangeAt > 0 && now - lastChangeAt < s.windowMs;
+/** Milliseconds until a person's next check. */
+export const intervalMs = (s: Schedule, lastChangeAt: number | null | undefined, now: number) => s.fixedMs ?? (isActive(s, lastChangeAt, now) ? s.activeMs : s.idleMs);
+
 export interface RunOptions {
 	fetch?: typeof fetch;
 	now?: () => number;
@@ -138,9 +171,11 @@ export async function runZoteroSync(env: ZoteroEnv, o: RunOptions = {}): Promise
 	const ids = (o.userIds ?? []).filter((n) => Number.isInteger(n));
 	if (o.userIds && !ids.length) return { ...report, why: 'nobody named' };
 	const which = o.userIds ? `AND user_id IN (${ids.map(() => '?').join(', ')})` : o.all ? '' : 'AND next_due <= ?';
+	// At most 20 people a run: those whose library changed within the active window first, then the longest overdue.
+	const activeSince = now() - schedule(env).windowMs;
 	const people = (
-		await db.prepare(`SELECT * FROM zotero_people WHERE status IN ('active', 'no-collection') AND key_enc IS NOT NULL ${which} ORDER BY next_due LIMIT 20`)
-			.bind(...(o.userIds ? ids : o.all ? [] : [now()]))
+		await db.prepare(`SELECT * FROM zotero_people WHERE status IN ('active', 'no-collection') AND key_enc IS NOT NULL ${which} ORDER BY (COALESCE(last_change_at, 0) > ?) DESC, next_due LIMIT 20`)
+			.bind(...(o.userIds ? ids : o.all ? [] : [now()]), activeSince)
 			.all<PersonRow>()
 	).results ?? [];
 	if (!people.length) return { ...report, why: o.userIds ? 'nobody named is syncing' : 'nobody due' };
@@ -223,13 +258,16 @@ class Run {
 
 	async person(p: PersonRow): Promise<PersonReport> {
 		const rep: PersonReport = { userId: p.user_id, name: p.display_name || p.username || String(p.user_id), status: p.status, created: [], updated: [], unchanged: [], skipped: [], removed: [], notesCreated: 0, notesUpdated: 0, highlightNotes: 0, left: 0, errors: [] };
-		const minutes = Number(this.env.ZOTERO_SYNC_MINUTES) || 60;
+		const sched = schedule(this.env);
+		// When to check again: from the last change known (moved on below when Zotero reports one).
+		let lastChange = p.last_change_at ?? null;
+		const nextDue = () => this.now() + intervalMs(sched, lastChange, this.now());
 		let key: string;
 		try {
 			key = await decryptKey(this.env.ZOTERO_KEY_SECRET, p.key_enc!);
 		} catch (e) {
 			rep.errors.push('the stored key cannot be decrypted (was ZOTERO_KEY_SECRET changed?)');
-			await updatePerson(this.db, p.user_id, { last_error: rep.errors[0], next_due: this.now() + minutes * 60_000 });
+			await updatePerson(this.db, p.user_id, { last_error: rep.errors[0], next_due: nextDue() });
 			return rep;
 		}
 		const user = async <T>(fn: () => Promise<T>): Promise<T> => {
@@ -249,7 +287,7 @@ class Run {
 				const found = await user(() => findCollections(this.client, p.user_id, key));
 				if (!found.length) {
 					rep.status = 'no-collection';
-					await updatePerson(this.db, p.user_id, { status: 'no-collection', collection_key: null, next_due: this.now() + minutes * 60_000, last_error: `no "${COLLECTION_NAME}" collection` });
+					await updatePerson(this.db, p.user_id, { status: 'no-collection', collection_key: null, next_due: nextDue(), last_error: `no "${COLLECTION_NAME}" collection` });
 					return rep;
 				}
 				ck = found[0].key;
@@ -257,7 +295,9 @@ class Run {
 				rep.status = 'active';
 			}
 			const U = `/users/${p.user_id}`;
-			const rows = await itemRows(this.db, p.user_id);
+			// The person's mapped papers are read from D1 only once Zotero has reported a change (or work is pending): a
+			// check that Zotero answers 304 reads no item rows at all.
+			let rows = new Map<string, ItemRow>();
 
 			if (!pending.length) {
 				const since = p.lib_version || 0;
@@ -273,9 +313,14 @@ class Run {
 					throw e;
 				}
 				if (!changed) {
-					await updatePerson(this.db, p.user_id, { next_due: this.now() + minutes * 60_000, last_ok_at: nowIso(), last_error: null });
+					await updatePerson(this.db, p.user_id, { next_due: nextDue(), last_ok_at: nowIso(), last_error: null });
 					return rep;
 				}
+				// 200: the library version went up. The person is now checked every ZOTERO_ACTIVE_MINUTES for the next hour
+				// (ZOTERO_ACTIVE_WINDOW_MINUTES); each change starts the hour again.
+				lastChange = this.now();
+				await updatePerson(this.db, p.user_id, { last_change_at: lastChange });
+				rows = await itemRows(this.db, p.user_id);
 				const keysRes = await user(() => this.client.get<string>(`${U}/collections/${ck}/items/top?format=keys`, key));
 				const members = new Set(String(keysRes.data).split(/\s+/).filter(Boolean));
 				const affected = new Set<string>();
@@ -313,7 +358,7 @@ class Run {
 				pending = [...affected];
 				target = changed.version ?? keysRes.version ?? since;
 				await updatePerson(this.db, p.user_id, { pending: JSON.stringify(pending), target_version: target });
-			}
+			} else rows = await itemRows(this.db, p.user_id);
 
 			// The papers to sync, 25 at a time. One that fails is tried again next run; the others carry on.
 			const retry: string[] = [];
@@ -341,9 +386,9 @@ class Run {
 			if (pending.length) {
 				await updatePerson(this.db, p.user_id, { pending: JSON.stringify([...pending, ...retry]), next_due: this.now() });
 			} else if (retry.length) {
-				await updatePerson(this.db, p.user_id, { pending: JSON.stringify(retry), next_due: this.now() + minutes * 60_000, last_error: rep.errors[0].slice(0, 500) });
+				await updatePerson(this.db, p.user_id, { pending: JSON.stringify(retry), next_due: nextDue(), last_error: rep.errors[0].slice(0, 500) });
 			} else {
-				await updatePerson(this.db, p.user_id, { pending: null, lib_version: target ?? p.lib_version, target_version: null, next_due: this.now() + minutes * 60_000, last_ok_at: nowIso(), last_error: null });
+				await updatePerson(this.db, p.user_id, { pending: null, lib_version: target ?? p.lib_version, target_version: null, next_due: nextDue(), last_ok_at: nowIso(), last_error: null });
 			}
 		} catch (e) {
 			rep.left = pending.length;
@@ -362,7 +407,7 @@ class Run {
 				throw e;
 			}
 			rep.errors.push(String((e as Error)?.message ?? e));
-			await updatePerson(this.db, p.user_id, { last_error: rep.errors[0].slice(0, 500), next_due: this.now() + minutes * 60_000, pending: pending.length ? JSON.stringify(pending) : null });
+			await updatePerson(this.db, p.user_id, { last_error: rep.errors[0].slice(0, 500), next_due: nextDue(), pending: pending.length ? JSON.stringify(pending) : null });
 			await log(this.db, p.user_id, 'error', rep.errors[0]);
 		}
 		return rep;

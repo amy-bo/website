@@ -2,6 +2,10 @@
 
 Done work on amybo.org, newest first. Open work is in [TODO.md](TODO.md).
 
+## 2026-12-10
+
+- [x] **Zotero sync: adaptive polling, push off by default, not deployed** — Martin chose adaptive polling over the always-on Durable Object (Nelly/Zotero cloudflare-optioneering, option B+). The 5-minute cron checks a person every `ZOTERO_ACTIVE_MINUTES` (5) until an hour (`ZOTERO_ACTIVE_WINDOW_MINUTES`, 60) passes with no change in their library, then every `ZOTERO_IDLE_MINUTES` (60); people with recent changes are checked first when the 20-person or request cap bites. A change (Zotero answers 200) is recorded in the new `zotero_people.last_change_at` (migration `0019_zotero_adaptive.sql`). A 304 now reads no item rows from D1 (they were read before every check). `ZOTERO_PUSH = "false"`: the stream code stays, the `ZoteroStream` class and migration stay declared, but the cron never addresses the object, so none is created; push now needs `ZOTERO_PUSH = "true"`. The sign-up page and privacy notice say so. 5 new unit tests (138/138).
+
 ## 2026-12-09
 
 - [x] **Zotero sync by push, not deployed** — Martin asked for push instead of hourly polling. A `ZoteroStream` Durable Object holds one WebSocket to Zotero's streaming API, each person's key subscribed to their own library; a change runs their sync about 30 s later, and the cron's full check becomes a daily backup. Fits the Workers Free plan: one always-in-memory object is about 10,800 of the free 13,000 GB-s a day; over a free limit Cloudflare refuses, never bills. 15 new unit tests (133/133); end to end with `wrangler dev` on the real stream: change to group copy in 35.6 s (push 3.1 s, the 30 s wait, sync 1.8 s), a deleted key revoked and emailed, the test item removed from both libraries afterwards.

@@ -1,4 +1,4 @@
-// Zotero sync: the D1 tables (eventsandeye/migrations/0018_zotero_sync.sql).
+// Zotero sync: the D1 tables (eventsandeye/migrations/0018_zotero_sync.sql, 0019_zotero_adaptive.sql).
 import type { D1Database } from '@cloudflare/workers-types';
 import { type GroupEntry, type GroupLookup, groupEntry, type ZoteroData } from './core';
 
@@ -20,6 +20,8 @@ export interface PersonRow {
 	updated_at: string;
 	last_ok_at: string | null;
 	last_error: string | null;
+	/** Epoch ms of the last check that found a change (migration 0019): drives the adaptive schedule. */
+	last_change_at?: number | null;
 }
 export interface ItemRow {
 	user_id: number;

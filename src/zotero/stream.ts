@@ -8,6 +8,9 @@
 // burst, that person's normal `since` sync runs (src/zotero/sync.ts, runZoteroSync with userIds). The cron's daily full
 // check (ZOTERO_SYNC_MINUTES = 1440) catches anything the stream missed.
 //
+// Off by default (Martin, 10 Dec 2026): the cron's adaptive polling does the job without an always-on object. Push runs
+// only with ZOTERO_PUSH = "true"; until then the object is never created (workers/cron/index.ts does not touch it).
+//
 // What Zotero does, seen on the real stream on 9 Dec 2026:
 // - On connecting it sends {"event":"connected","retry":10000}.
 // - createSubscriptions answers {"event":"subscriptionsCreated","subscriptions":[...],"errors":[]}.
@@ -115,9 +118,9 @@ export class StreamCore {
 	private get db(): D1Database {
 		return this.d.env.DB;
 	}
-	/** Push only runs when the sync itself is configured, and not switched off. */
+	/** Push only runs when the sync itself is configured and ZOTERO_PUSH = "true" (off by default since 10 Dec 2026). */
 	get enabled() {
-		return !!(this.env.ZOTERO_GROUP_KEY && this.env.ZOTERO_KEY_SECRET) && this.env.ZOTERO_PUSH !== 'false';
+		return !!(this.env.ZOTERO_GROUP_KEY && this.env.ZOTERO_KEY_SECRET) && this.env.ZOTERO_PUSH === 'true';
 	}
 	get connected() {
 		return !!this.ws && this.connectedAt > 0;
