@@ -446,12 +446,9 @@ class Run {
 	async discover(): Promise<Discovery> {
 		const gk = this.env.ZOTERO_GROUP_KEY!;
 		const out: Discovery = { groups: 0, syncing: [], added: [], refused: [], left: [] };
-		let uid = Number(await getMeta(this.db, 'amybo_user_id')) || 0;
-		if (!uid) {
-			uid = Number((await this.group(() => this.client.get<{ userID?: number }>('/keys/current', gk))).data?.userID) || 0;
-			if (!uid) throw new Error('Zotero did not say whose the group key is');
-			await setMeta(this.db, 'amybo_user_id', String(uid));
-		}
+		// Asked each time (one request an hour), not kept: the key may be replaced by one of another account.
+		const uid = Number((await this.group(() => this.client.get<{ userID?: number }>('/keys/current', gk))).data?.userID) || 0;
+		if (!uid) throw new Error('Zotero did not say whose the group key is');
 		type G = { id: number; data: { name?: string; owner?: number; type?: string; libraryReading?: string; libraryEditing?: string; fileEditing?: string } };
 		const list = (await this.group(() => this.client.getAll<G>(`/users/${uid}/groups?format=json`, gk)))?.items ?? [];
 		const keyed = new Set(((await this.db.prepare("SELECT source FROM zotero_people WHERE source IS NOT NULL AND COALESCE(via, 'key') <> 'amybo' AND status IN ('active', 'no-collection') AND key_enc IS NOT NULL").all<{ source: string }>()).results ?? []).map((r) => r.source));
