@@ -1481,3 +1481,16 @@ test('no key: taken out of the group, or the group deleted: it drops out; its co
 	assert.deepEqual(r3.discovered.added, [OWN]);
 	assert.ok(r3.people.find((p) => p.userId === -OWN).created.some((c) => c.key === 'OPAPER02'));
 });
+
+test('a group-item URI is looked up without LIKE (D1 refuses LIKE patterns over 50 bytes; found live)', async () => {
+	const w = groupWorld();
+	ownPaper(w, 'OPAPER01', []);
+	await call(w, server.postStart, { key: GROUP_READ_KEY });
+	const sql = [];
+	const prepare = w.DB.prepare;
+	w.DB.prepare = (q) => (sql.push(q), prepare(q));
+	await run(w);
+	assert.ok(sql.some((q) => /instr\(same_as, \?\)/.test(q)), 'looked up by its sameAs');
+	assert.ok(!sql.some((q) => /same_as LIKE/.test(q)));
+	assert.ok(`"http://zotero.org/groups/${OWN}/items/OPAPER01"`.length + 2 > 50, 'longer than D1 allows a LIKE pattern');
+});
