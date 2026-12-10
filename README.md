@@ -135,12 +135,12 @@ every paper in their My Library collection **AMYBO closed** into the AMYBO group
 (`ZOTERO_GROUP_ID`, 6719845), within about 5 minutes while they are adding papers, within the hour otherwise (6 hours after a
 quiet week), until they press Stop on that page or delete the key at zotero.org.
 
-- **No key (recommended):** the person makes a private group, sets File Editing to "No one", and invites the AMYBO
-  Zotero account (`AMYBO_ZOTERO_ACCOUNT` in `src/zotero/core.ts`), whose key is `ZOTERO_GROUP_KEY` (AMYBO
+- **No key (recommended):** the person makes a private group, sets File Editing to "No group file storage", and invites the AMYBO
+  Zotero account (`ZOTERO_AMYBO_ACCOUNT` in `workers/cron/wrangler.toml`), whose key is `ZOTERO_GROUP_KEY` (AMYBO
   Read/Write, Default Group Permissions Read Only). At most hourly (`ZOTERO_DISCOVER`, `DISCOVER_MS`) the cron lists the
   account's groups (`/users/<id>/groups`); each one other than AMYBO and not already shared with a key becomes a source
   (row `user_id = -<group id>`, `via = 'amybo'`, `owner_id`), synced exactly like a group key's, if `groupGate` passes:
-  `type` Private, `libraryReading` members, `fileEditing` none. Otherwise the admin is emailed once. A group the account
+  `type` Private, `libraryReading` members, `fileEditing` none, and nobody in it but its owner and the AMYBO account. Otherwise the admin is emailed once. A group the account
   leaves (or that is deleted) drops out; its copies stay. Invitations must be accepted by hand from the AMYBO account.
 - **Two ways to sign up (`classifyKey` in `src/zotero/core.ts`, migration `0022`, `zotero_people.source`): a
   personal-library key (AMYBO closed in My Library; Zotero cannot limit such a key to one collection, so it can read the

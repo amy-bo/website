@@ -124,8 +124,8 @@ export function otherMembers(d: GroupData, amyboUid?: number): number[] {
 	return [...new Set([...(d.members ?? []), ...(d.admins ?? [])].filter((x) => typeof x === 'number' && !ok.has(x)))];
 }
 /**
- * Whether a group shared with the AMYBO account (the no-key way) may be synced, from /users/<id>/groups' data: Private
- * Membership, library readable by members only, File Editing "No one" (fileEditing "none"), so no PDF is ever stored in
+ * Whether a group shared with the AMYBO account (the no-key way) may be synced, from /users/<id>/groups' data: Group
+ * Type Private, library readable by members only, File Editing "No group file storage" (fileEditing "none"), so no PDF is ever stored in
  * it on zotero.org, and nobody in it but its owner and the AMYBO account (anyone else's papers would be shared as the
  * owner's). Null if fine, else what to change.
  */
@@ -546,7 +546,7 @@ class Run {
 			const named = (id: number) => `"${String(list.find((g) => g.id === id)?.data.name ?? id)}" (group ${id}, owner ${list.find((g) => g.id === id)?.data.owner ?? '?'})`;
 			await notifyAdmin(this.env, `Zotero sync: groups shared with the AMYBO account`, [
 				...out.added.map((id) => `Now syncing ${named(id)}: everything in it is copied to the AMYBO group, details only.`),
-				...out.refused.map((g) => `Not synced: ${named(g.id)} ${g.why}. Ask the owner to change it in the group's settings on zotero.org; it is picked up within the hour after.`),
+				...out.refused.map((g) => `Not synced: ${named(g.id)} ${g.why}. Ask the owner to change it in the group's Library Settings on zotero.org; it is picked up within the hour after.`),
 			]);
 		}
 		return out;
@@ -688,7 +688,7 @@ class Run {
 						reported[gid] = why;
 						await setMeta(this.db, 'nokey_reported', JSON.stringify(reported));
 						await notifyAdmin(this.env, 'Zotero sync: groups shared with the AMYBO account', [
-							`No longer synced: "${rep.name}" (group ${gid}, owner ${p.owner_id ?? '?'}) ${why}. Ask the owner to change it in the group's settings on zotero.org; it is picked up within the hour after.`,
+							`No longer synced: "${rep.name}" (group ${gid}, owner ${p.owner_id ?? '?'}) ${why}. Ask the owner to change it in the group's Library Settings on zotero.org; it is picked up within the hour after.`,
 						]);
 					}
 					return rep;
