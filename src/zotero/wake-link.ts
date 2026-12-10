@@ -4,7 +4,7 @@
 // token nor the collection key reaches a server log or a Referer. Used by src/components/zotero/SyncForm.astro.
 
 /** The link's text, on the page and as the bookmark's name. */
-export const OPEN_ZOTERO_LABEL = 'Open Zotero (shares new papers within about 5 minutes)';
+export const OPEN_ZOTERO_LABEL = 'Open Zotero';
 
 const COLLECTION_RE = /^[A-Z0-9]{8}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,64}$/;

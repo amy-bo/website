@@ -149,7 +149,7 @@ quiet week), until they press Stop on that page or delete the key at zotero.org.
   nothing changed is one request answered 304 and reads no item rows from D1. At most 20 people and
   `ZOTERO_MAX_REQUESTS` a run, people with recent changes first, then the longest overdue.
 - **"Open Zotero" link (wake):** Start syncing also answers a wake token and the collection key, shown as a
-  bookmarkable link and button, "Open Zotero (shares new papers within about 5 minutes)":
+  bookmarkable link and button, "Open Zotero" (the line above it says new papers are shared within about 5 minutes):
   `/zotero/sync/#wake=<token>&c=<collection key>` (`src/zotero/wake-link.ts`; in the fragment, so neither reaches a
   server log). Opening it calls `POST /api/zotero/wake`, then sends the person on to
   `https://www.zotero.org/mylibrary/collections/<collection key>` (or `https://www.zotero.org/mylibrary` without one),
