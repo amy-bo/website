@@ -11,7 +11,7 @@ import { FakeZotero, Library } from './helpers/zotero-fake.mjs';
 
 register('./helpers/ts-resolve.mjs', import.meta.url);
 const core = await import('../src/zotero/core.ts');
-const { runZoteroSync, schedule, isActive, intervalMs } = await import('../src/zotero/sync.ts');
+const { runZoteroSync, schedule, isActive, isDormant, intervalMs } = await import('../src/zotero/sync.ts');
 const server = await import('../src/zotero/server.ts');
 
 const FX = JSON.parse(readFileSync(new URL('./fixtures/zotero/libraries.json', import.meta.url), 'utf8'));
@@ -507,13 +507,13 @@ const MIN = 60_000, HOUR = 60 * MIN;
 
 test('schedule: every 5 minutes until an hour passes with no change, then hourly; idle at exactly the hour', () => {
 	const s = schedule({});
-	assert.deepEqual(s, { activeMs: 5 * MIN, idleMs: 60 * MIN, windowMs: 60 * MIN, fixedMs: null });
+	assert.deepEqual(s, { activeMs: 5 * MIN, idleMs: 60 * MIN, windowMs: 60 * MIN, dormantMs: 360 * MIN, dormantAfterMs: 7 * 24 * HOUR, fixedMs: null });
 	const now = Date.parse('2026-12-10T12:00:00Z');
 	assert.equal(intervalMs(s, now, now), 5 * MIN, 'changed just now: active');
 	assert.equal(intervalMs(s, now - HOUR + 1, now), 5 * MIN, 'one millisecond inside the hour: active');
 	assert.equal(isActive(s, now - HOUR, now), false, 'exactly an hour: idle');
 	assert.equal(intervalMs(s, now - HOUR, now), 60 * MIN);
-	assert.equal(intervalMs(s, now - 24 * HOUR, now), 60 * MIN, 'long ago: idle');
+	assert.equal(intervalMs(s, now - 24 * HOUR, now), 60 * MIN, 'a day ago: idle');
 	assert.equal(intervalMs(s, null, now), 60 * MIN, 'never changed: idle');
 	assert.equal(intervalMs(s, 0, now), 60 * MIN);
 	// Configurable, and bad values fall back to the defaults.
@@ -604,6 +604,60 @@ test('the per-run caps: 20 people and the request budget, people with recent cha
 	const small = await runZoteroSync(w.env, { fetch, budget: 4 }); // one group request, then three people
 	assert.equal(small.requests, 4);
 	assert.deepEqual(asked, [2000, 2001, 2002]);
+});
+
+// ---------- the slow tier: dormant after a quiet week ----------
+
+const DAY = 24 * HOUR;
+
+test('schedule: no activity for 7 days: every 6 hours; just under 7 days: hourly; activity: straight back to 5 minutes', () => {
+	const s = schedule({});
+	const now = Date.parse('2026-12-10T12:00:00Z');
+	assert.equal(intervalMs(s, now - 7 * DAY + 1, now), 60 * MIN, 'one millisecond short of a week: hourly');
+	assert.equal(isDormant(s, now - 7 * DAY, now), true, 'exactly 7 days: dormant');
+	assert.equal(intervalMs(s, now - 7 * DAY, now), 360 * MIN);
+	assert.equal(intervalMs(s, now - 90 * DAY, now), 360 * MIN);
+	assert.equal(intervalMs(s, null, now), 60 * MIN, 'no activity known at all: not dormant');
+	assert.equal(intervalMs(s, now, now), 5 * MIN, 'activity now: 5 minutes, whatever came before');
+	const c = schedule({ ZOTERO_DORMANT_MINUTES: '720', ZOTERO_DORMANT_AFTER_DAYS: '3' });
+	assert.equal(intervalMs(c, now - 3 * DAY + 1, now), 60 * MIN);
+	assert.equal(intervalMs(c, now - 3 * DAY, now), 720 * MIN);
+	assert.equal(intervalMs(schedule({ ZOTERO_SYNC_MINUTES: '1440' }), now - 30 * DAY, now), 1440 * MIN, 'a fixed interval overrides it');
+});
+
+test('dormant in a run: a quiet week means 6-hourly checks; a change puts the person straight back on 5 minutes', async () => {
+	const w = world();
+	await signUp(w);
+	const t0 = Date.parse('2026-12-10T09:00:00Z');
+	const at = (t) => run(w, { now: () => t });
+	await at(t0); // first sync: active
+	due(w);
+	await at(t0 + 7 * DAY - 1);
+	assert.equal(person(w).next_due, t0 + 7 * DAY - 1 + 60 * MIN, 'just short of a week: hourly');
+	due(w);
+	await at(t0 + 7 * DAY);
+	assert.equal(person(w).next_due, t0 + 7 * DAY + 360 * MIN, 'a week with no change: every 6 hours');
+	addPaper(w);
+	due(w);
+	const t1 = t0 + 9 * DAY;
+	assert.equal((await at(t1)).people[0].created.length, 1);
+	assert.equal(person(w).last_change_at, t1);
+	assert.equal(person(w).next_due, t1 + 5 * MIN, 'a change: straight back to 5 minutes');
+});
+
+test('before any change, signing up counts as activity: nobody starts dormant', async () => {
+	const w = world();
+	await signUp(w);
+	const t = Date.now();
+	await run(w, { now: () => t }); // the first sync
+	// As if no change had ever been seen: a sign-up 10 days ago is dormant, one 2 hours ago hourly.
+	w.DB.raw.prepare('UPDATE zotero_people SET last_change_at = NULL, next_due = 0, created_at = ? WHERE user_id = ?').run(new Date(t - 10 * DAY).toISOString(), U);
+	await run(w, { now: () => t });
+	assert.equal(person(w).last_change_at, null, 'a 304: no change');
+	assert.equal(person(w).next_due, t + 360 * MIN);
+	w.DB.raw.prepare('UPDATE zotero_people SET created_at = ?, next_due = 0 WHERE user_id = ?').run(new Date(t - 2 * HOUR).toISOString(), U);
+	await run(w, { now: () => t });
+	assert.equal(person(w).next_due, t + 60 * MIN, 'signed up 2 hours ago: hourly');
 });
 
 // ---------- "I'm adding papers": the wake link ----------

@@ -24,6 +24,9 @@ ZOTERO_GROUP_ID = "6719845"
 ZOTERO_ACTIVE_MINUTES = "5"
 ZOTERO_IDLE_MINUTES = "60"
 ZOTERO_ACTIVE_WINDOW_MINUTES = "60"
+# Dormant: no change (or wake) for ZOTERO_DORMANT_AFTER_DAYS, checked every ZOTERO_DORMANT_MINUTES instead of hourly.
+ZOTERO_DORMANT_MINUTES = "360"
+ZOTERO_DORMANT_AFTER_DAYS = "7"
 # Push by Zotero's streaming API (the ZoteroStream Durable Object below): off. While it is off the object is never
 # started, so it costs nothing. To turn it on: ZOTERO_PUSH = "true", and add ZOTERO_SYNC_MINUTES = "1440" so the cron's
 # check becomes a once-a-day backup for everyone. On, it uses about 10,800 of the Workers Free plan's 13,000 GB-s a day.

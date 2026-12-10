@@ -132,8 +132,8 @@ People apply at [amybo.org/remote](https://amybo.org/remote/) (amy.bo/remote red
 
 A one-time sign-up: a member pastes a **read-only** Zotero key (own library + notes, no write, no files), and from then on
 every paper in their My Library collection **AMYBO closed** into the AMYBO group library
-(`ZOTERO_GROUP_ID`, 6719845), within about 5 minutes while they are adding papers and within the hour otherwise, until
-they press Stop on that page or delete the key at zotero.org.
+(`ZOTERO_GROUP_ID`, 6719845), within about 5 minutes while they are adding papers, within the hour otherwise (6 hours after a
+quiet week), until they press Stop on that page or delete the key at zotero.org.
 
 - **What goes:** item fields, creators, abstract, DOI, tags, child notes, and PDF highlights and comments as one child
   note. Every copy gets the tag `Closed Access`. **Never** files or attachments (not read, never sent).
@@ -143,7 +143,8 @@ they press Stop on that page or delete the key at zotero.org.
   reported and left alone.
 - **Adaptive polling (the default):** the cron Worker runs every 5 minutes and checks a person every
   `ZOTERO_ACTIVE_MINUTES` (5) while their library has changed within the last `ZOTERO_ACTIVE_WINDOW_MINUTES` (60), and
-  every `ZOTERO_IDLE_MINUTES` (60) otherwise. A change is a check Zotero answers 200 (the library version went up); it is
+  every `ZOTERO_IDLE_MINUTES` (60) otherwise, and every `ZOTERO_DORMANT_MINUTES` (360) once there has been no activity
+  for `ZOTERO_DORMANT_AFTER_DAYS` (7; before any change is seen, the sign-up counts as activity). A change is a check Zotero answers 200 (the library version went up); it is
   recorded in `zotero_people.last_change_at` (migration `0019`), so each change starts the hour again. A check with
   nothing changed is one request answered 304 and reads no item rows from D1. At most 20 people and
   `ZOTERO_MAX_REQUESTS` a run, people with recent changes first, then the longest overdue.

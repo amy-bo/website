@@ -37,6 +37,9 @@ export interface ZoteroEnv extends EventsEnv {
 	ZOTERO_ACTIVE_MINUTES?: string;
 	ZOTERO_IDLE_MINUTES?: string;
 	ZOTERO_ACTIVE_WINDOW_MINUTES?: string;
+	/** Dormant: no activity for ZOTERO_DORMANT_AFTER_DAYS (7), checked every ZOTERO_DORMANT_MINUTES (360) instead. */
+	ZOTERO_DORMANT_MINUTES?: string;
+	ZOTERO_DORMANT_AFTER_DAYS?: string;
 	/**
 	 * Optional: one fixed interval for everyone instead of the adaptive schedule. With push on, the cron's check is only a
 	 * backup: set 1440 (once a day).
@@ -110,6 +113,8 @@ export interface Schedule {
 	activeMs: number;
 	idleMs: number;
 	windowMs: number;
+	dormantMs: number;
+	dormantAfterMs: number;
 	/** ZOTERO_SYNC_MINUTES: one interval for everyone (the adaptive schedule off). */
 	fixedMs: number | null;
 }
@@ -122,13 +127,18 @@ export function schedule(env: ZoteroEnv): Schedule {
 		activeMs: posNum(env.ZOTERO_ACTIVE_MINUTES, 5) * 60_000,
 		idleMs: posNum(env.ZOTERO_IDLE_MINUTES, 60) * 60_000,
 		windowMs: posNum(env.ZOTERO_ACTIVE_WINDOW_MINUTES, 60) * 60_000,
+		dormantMs: posNum(env.ZOTERO_DORMANT_MINUTES, 360) * 60_000,
+		dormantAfterMs: posNum(env.ZOTERO_DORMANT_AFTER_DAYS, 7) * 86_400_000,
 		fixedMs: env.ZOTERO_SYNC_MINUTES ? posNum(env.ZOTERO_SYNC_MINUTES, 60) * 60_000 : null,
 	};
 }
 /** Active: the library changed less than the window ago (at exactly the window, idle). */
 export const isActive = (s: Schedule, lastChangeAt: number | null | undefined, now: number) => lastChangeAt != null && lastChangeAt > 0 && now - lastChangeAt < s.windowMs;
-/** Milliseconds until a person's next check. */
-export const intervalMs = (s: Schedule, lastChangeAt: number | null | undefined, now: number) => s.fixedMs ?? (isActive(s, lastChangeAt, now) ? s.activeMs : s.idleMs);
+/** Dormant: no activity for the dormant period (at exactly that, dormant). No activity known at all: not dormant. */
+export const isDormant = (s: Schedule, lastChangeAt: number | null | undefined, now: number) => lastChangeAt != null && lastChangeAt > 0 && now - lastChangeAt >= s.dormantAfterMs;
+/** Milliseconds until a person's next check: 5 minutes active, hourly idle, 6-hourly dormant (the defaults). */
+export const intervalMs = (s: Schedule, lastChangeAt: number | null | undefined, now: number) =>
+	s.fixedMs ?? (isActive(s, lastChangeAt, now) ? s.activeMs : isDormant(s, lastChangeAt, now) ? s.dormantMs : s.idleMs);
 
 export interface RunOptions {
 	fetch?: typeof fetch;
@@ -260,7 +270,8 @@ class Run {
 		const rep: PersonReport = { userId: p.user_id, name: p.display_name || p.username || String(p.user_id), status: p.status, created: [], updated: [], unchanged: [], skipped: [], removed: [], notesCreated: 0, notesUpdated: 0, highlightNotes: 0, left: 0, errors: [] };
 		const sched = schedule(this.env);
 		// When to check again: from the last change known (moved on below when Zotero reports one).
-		let lastChange = p.last_change_at ?? null;
+		// Activity: the last change (or wake); before any, signing up counts, so nobody is dormant from the start.
+		let lastChange = p.last_change_at ?? (Date.parse(p.created_at) || null);
 		const nextDue = () => this.now() + intervalMs(sched, lastChange, this.now());
 		let key: string;
 		try {

@@ -1,8 +1,9 @@
 // The amybo.org cron Worker: Events&I's scheduled jobs, plus deleting lecture-poll answers after their retention date,
 // and deleting remote-access applications (and taking people off the Pis' Access policies) when their course has ended,
-// and the Zotero sync of closed-access papers into the AMYBO group (src/zotero/sync.ts): every 5 minutes for a person whose
-// library changed in the last hour, hourly for everyone else (adaptive polling; ZOTERO_ACTIVE_MINUTES,
-// ZOTERO_IDLE_MINUTES, ZOTERO_ACTIVE_WINDOW_MINUTES). Optionally pushed by the ZoteroStream Durable Object
+// and the Zotero sync of closed-access papers into the AMYBO group (src/zotero/sync.ts): every 5 minutes for a person
+// whose library changed in the last hour, hourly for everyone else, every 6 hours after a quiet week (adaptive polling;
+// ZOTERO_ACTIVE_MINUTES, ZOTERO_IDLE_MINUTES, ZOTERO_ACTIVE_WINDOW_MINUTES, ZOTERO_DORMANT_MINUTES,
+// ZOTERO_DORMANT_AFTER_DAYS). Optionally pushed by the ZoteroStream Durable Object
 // (workers/cron/stream.ts, src/zotero/stream.ts) when ZOTERO_PUSH = "true"; off by default, and then the object is never
 // started. Nothing at all until ZOTERO_GROUP_KEY and ZOTERO_KEY_SECRET are set.
 import events from '../../eventsandeye/worker/index';
