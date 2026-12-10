@@ -137,10 +137,14 @@ quiet week), until they press Stop on that page or delete the key at zotero.org.
 
 - **No key (recommended):** the person makes a private group, sets File Editing to "No group file storage", and invites the AMYBO
   Zotero account (`ZOTERO_AMYBO_ACCOUNT` in `workers/cron/wrangler.toml`), whose key is `ZOTERO_GROUP_KEY` (AMYBO
-  Read/Write, Default Group Permissions Read Only). At most hourly (`ZOTERO_DISCOVER`, `DISCOVER_MS`) the cron lists the
+  Read/Write, Default Group Permissions Read/Write; Read Only still syncs, but leaves no notes). At most hourly (`ZOTERO_DISCOVER`, `DISCOVER_MS`) the cron lists the
   account's groups (`/users/<id>/groups`); each one other than AMYBO and not already shared with a key becomes a source
   (row `user_id = -<group id>`, `via = 'amybo'`, `owner_id`), synced exactly like a group key's, if `groupGate` passes:
-  `type` Private, `libraryReading` members, `fileEditing` none, and nobody in it but its owner and the AMYBO account. Otherwise the admin is emailed once. A group the account
+  `type` Private, `libraryReading` members, `fileEditing` none, and nobody in it but its owner and the AMYBO account. Otherwise the admin is emailed once, and the AMYBO
+  account leaves one standalone note at the top of that group telling its owner exactly what to change, with links to the group's
+  settings pages; it is updated if the reasons change, deleted by itself once the group passes, and never synced
+  (`zotero_meta` `nokey_notes`). This needs the AMYBO account's key to have Default Group Permissions **Read/Write**;
+  without write access the note cannot be left, and the admin's email says so instead. A group the account
   leaves (or that is deleted) drops out; its copies stay. Invitations must be accepted by hand from the AMYBO account.
 - **Two ways to sign up (`classifyKey` in `src/zotero/core.ts`, migration `0022`, `zotero_people.source`): a
   personal-library key (AMYBO closed in My Library; Zotero cannot limit such a key to one collection, so it can read the

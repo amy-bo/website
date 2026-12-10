@@ -19,13 +19,14 @@ export class Library {
 	/** Change (or add) an object, as Zotero does: the library version goes up and the object takes it. */
 	put(key, data) {
 		const v = ++this.version;
-		this.objects.set(key, { key, version: v, data: { ...structuredClone(data), key, version: v } });
+		const createdBy = this.objects.get(key)?.createdBy;
+		this.objects.set(key, { key, version: v, data: { ...structuredClone(data), key, version: v }, ...(createdBy ? { createdBy } : {}) });
 		return this.objects.get(key);
 	}
 	edit(key, change) { const o = this.objects.get(key); return this.put(key, { ...o.data, ...change }); }
 	remove(key) { this.objects.delete(key); this.deleted.set(key, ++this.version); }
 	children(key) { return [...this.objects.values()].filter((o) => o.data.parentItem === key); }
-	out(o) { return { key: o.key, version: o.version, library: { type: this.type, id: this.id }, meta: { numChildren: this.children(o.key).length }, data: { ...o.data, key: o.key, version: o.version } }; }
+	out(o) { return { key: o.key, version: o.version, library: { type: this.type, id: this.id }, meta: { numChildren: this.children(o.key).length, ...(this.type === 'group' && o.createdBy ? { createdByUser: { id: o.createdBy, username: `user${o.createdBy}` } } : {}) }, data: { ...o.data, key: o.key, version: o.version } }; }
 	newKey() { let k; do { k = Array.from({ length: 8 }, () => '23456789ABCDEFGHIJKLMNPQRSTUVWXYZ'[Math.floor(Math.random() * 32)]).join(''); } while (this.objects.has(k)); return k; }
 }
 
@@ -93,9 +94,11 @@ export class FakeZotero {
 		const rest = path.slice(lib.prefix.length);
 
 		if (method !== 'GET') {
-			const canWrite = lib.type === 'user' ? who.access?.user?.write : who.access?.groups?.[lib.id]?.write;
+			// A group's Library Editing "admins" (lib.meta.libraryEditing) refuses everyone but its owner and admins.
+			const editors = lib.meta?.libraryEditing === 'admins' && lib.meta.owner !== who.userID && !(lib.meta.admins ?? []).includes(who.userID);
+			const canWrite = lib.type === 'user' ? who.access?.user?.write : (who.access?.groups?.[lib.id]?.write ?? who.access?.groups?.all?.write) && !editors;
 			if (!canWrite) return new Response('Write access denied', { status: 403 });
-			const body = JSON.parse(init.body);
+			const body = init.body ? JSON.parse(init.body) : null;
 			this.writes.push({ method, path, body, headers: h });
 			// A test hook: someone changes the group in Zotero just before this write arrives.
 			if (this.beforeWrite) { const f = this.beforeWrite; this.beforeWrite = null; f({ method, path, body }); }
@@ -105,8 +108,20 @@ export class FakeZotero {
 				const successful = {}, success = {}, failed = {};
 				body.forEach((o, i) => {
 					if (o.parentItem && !lib.objects.has(o.parentItem)) { failed[i] = { key: '', code: 400, message: `Parent item ${o.parentItem} not found` }; return; }
+					// With a key: an update of that item, at the version given (Zotero's per-object version check).
+					if (o.key) {
+						const cur = lib.objects.get(o.key);
+						if (!cur) { failed[i] = { key: o.key, code: 404, message: 'Item not found' }; return; }
+						if (Number(o.version) !== cur.version) { failed[i] = { key: o.key, code: 412, message: 'Item has been modified since the specified version' }; return; }
+						const { key: _k, version: _v, ...data } = o;
+						const s = lib.put(o.key, data);
+						successful[i] = { key: o.key, version: s.version, data: s.data };
+						success[i] = o.key;
+						return;
+					}
 					const k = lib.newKey();
 					const s = lib.put(k, o);
+					s.createdBy = who.userID;
 					successful[i] = { key: k, version: s.version, data: s.data };
 					success[i] = k;
 				});
@@ -125,6 +140,13 @@ export class FakeZotero {
 				return json({ successful, success, unchanged: {}, failed: {} }, { 'last-modified-version': String(lib.version) });
 			}
 			const m = /^\/items\/([A-Z0-9]{8})$/.exec(rest);
+			if (method === 'DELETE' && m) {
+				const cur = lib.objects.get(m[1]);
+				if (!cur) return new Response('Not found', { status: 404 });
+				if (Number(h['if-unmodified-since-version']) !== cur.version) return new Response('Item has been modified since the specified version', { status: 412 });
+				lib.remove(m[1]);
+				return new Response(null, { status: 204, headers: { 'last-modified-version': String(lib.version) } });
+			}
 			if (method === 'PUT' && m) {
 				const cur = lib.objects.get(m[1]);
 				if (!cur) return new Response('Not found', { status: 404 });
@@ -171,6 +193,7 @@ export class FakeZotero {
 			if (q.get('itemKey')) { const want = q.get('itemKey').split(','); list = want.map((k) => lib.objects.get(k)).filter(Boolean); }
 			return page(list.map((o) => lib.out(o)));
 		}
+		if ((m = /^\/items\/([A-Z0-9]{8})$/.exec(rest))) { const o = lib.objects.get(m[1]); return o ? json(lib.out(o), { 'last-modified-version': String(o.version) }) : new Response('Not found', { status: 404 }); }
 		if ((m = /^\/items\/([A-Z0-9]{8})\/children$/.exec(rest))) return page(lib.children(m[1]).filter((o) => !o.data.deleted).map((o) => lib.out(o)));
 		if (rest === '/deleted') return json({ collections: [], items: [...lib.deleted].filter(([, v]) => v > since).map(([k]) => k), searches: [], tags: [], settings: [] }, { 'last-modified-version': String(lib.version) });
 		return new Response(`fake: no route for ${rest}`, { status: 404 });

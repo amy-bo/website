@@ -11,7 +11,7 @@ import { FakeZotero, Library } from './helpers/zotero-fake.mjs';
 
 register('./helpers/ts-resolve.mjs', import.meta.url);
 const core = await import('../src/zotero/core.ts');
-const { runZoteroSync, schedule, isActive, isDormant, intervalMs, groupGate } = await import('../src/zotero/sync.ts');
+const { runZoteroSync, schedule, isActive, isDormant, intervalMs, groupGate, fixNoteHtml } = await import('../src/zotero/sync.ts');
 const server = await import('../src/zotero/server.ts');
 const wl = await import('../src/zotero/wake-link.ts');
 const F = await import('../src/zotero/folders.ts');
@@ -1580,7 +1580,7 @@ test('no key: the gate is checked again before each sync, once a run, from the l
 	assert.equal(w.z.calls.filter((c) => c.path === `/groups/${OWN}`).length, 1, 'one read of the group');
 	assert.equal(r.people[0].status, 'refused');
 	assert.equal(personRow(w, -OWN).status, 'refused');
-	assert.ok(!w.z.calls.some((c) => c.path.startsWith(`/groups/${OWN}/items`)), 'nothing read from it');
+	assert.ok(!w.z.calls.some((c) => c.method === 'GET' && c.path.startsWith(`/groups/${OWN}/items`)), 'nothing read from it');
 	assert.ok(!groupTops(w).some((o) => o.data.title === 'Group paper OPAPER02'));
 	const told = () => outbox(w).filter((m) => /No longer synced: .*group 7000001.*has other members/.test(m.text_body)).length;
 	assert.equal(told(), 1);
@@ -1682,4 +1682,152 @@ test('a group-item URI is looked up without LIKE (D1 refuses LIKE patterns over 
 	assert.ok(sql.some((q) => /instr\(same_as, \?\)/.test(q)), 'looked up by its sameAs');
 	assert.ok(!sql.some((q) => /same_as LIKE/.test(q)));
 	assert.ok(`"http://zotero.org/groups/${OWN}/items/OPAPER01"`.length + 2 > 50, 'longer than D1 allows a LIKE pattern');
+});
+
+// ---------- the no-key way: a note in a refused group tells its owner what to change (10 Dec 2026) ----------
+
+/** The AMYBO account's key may write to the groups it is in (Default Group Permissions Read/Write). */
+const canWrite = (w) => (w.z.keys[GROUP_KEY].access.groups.all.write = true);
+/** What the AMYBO account made in a library. */
+const amyboMade = (lib) => [...lib.objects.values()].filter((o) => o.createdBy === AMYBO_UID);
+const noteCopies = (w) => [...w.z.group.objects.values()].filter((o) => /AMYBO can.t sync|made by the AMYBO account/.test(o.data.note ?? ''));
+const notesMeta = (w) => JSON.parse(w.DB.raw.prepare("SELECT value FROM zotero_meta WHERE name = 'nokey_notes'").get()?.value ?? '{}');
+
+test('no key: the fix-it note: plain words and the group\'s own settings links', () => {
+	const files = fixNoteHtml(OWN, ['files'], 'AMYBOsync');
+	assert.match(files, /^<h1>AMYBO can’t sync this group yet<\/h1>/);
+	assert.match(files, /needs one change first/);
+	assert.match(files, /<a href="https:\/\/www\.zotero\.org\/groups\/7000001\/settings\/library">Library Settings<\/a>, set File Editing to “No group file storage”/);
+	assert.match(files, /disappear by itself within the hour/);
+	assert.doesNotMatch(files, /settings\/members/);
+	const all = fixNoteHtml(OWN, ['public', 'files', 'members'], 'AMYBOsync');
+	assert.match(all, /a few changes first/);
+	assert.match(all, /set Group Type to Private and Library Reading to Any group member/);
+	assert.match(all, /<a href="https:\/\/www\.zotero\.org\/groups\/7000001\/settings\/members">Members Settings<\/a>, remove everyone except you and AMYBOsync\./);
+	assert.equal((all.match(/<li>/g) ?? []).length, 3);
+	assert.match(fixNoteHtml(OWN, ['members']), /except you and the AMYBO account/);
+	assert.match(fixNoteHtml(OWN, ['members'], '<b>'), /except you and &lt;b&gt;/);
+});
+
+test('no key: a refused group gets one note; not written again while unchanged, updated when the reasons change, deleted once fixed before anything syncs', async () => {
+	const w = noKeyWorld([[OWN, { fileEditing: 'members' }]]);
+	canWrite(w);
+	ownPaper(w, 'OPAPER01', []);
+	const r = await run(w);
+	assert.deepEqual(r.discovered.refused.map((g) => [g.id, g.noteError]), [[OWN, null]]);
+	const [note] = amyboMade(w.own);
+	assert.equal(amyboMade(w.own).length, 1);
+	assert.equal(note.data.itemType, 'note');
+	assert.equal(note.data.parentItem, undefined, 'a standalone note at the top of the group');
+	assert.match(note.data.note, /settings\/library">Library Settings<\/a>, set File Editing/);
+	assert.ok(w.z.writes.some((x) => x.path === `/groups/${OWN}/items` && /^[0-9a-f]{32}$/.test(x.headers['zotero-write-token'])), 'with a write token');
+	assert.match(outbox(w).find((m) => /groups shared/.test(m.subject)).text_body, /group 7000001.*allows files.*A note telling the owner how to fix it was left in their group\./);
+	assert.deepEqual(Object.keys(notesMeta(w)), [String(OWN)]);
+	// The next look, nothing changed: not written again.
+	rediscover(w);
+	w.z.calls.length = 0;
+	await run(w);
+	assert.ok(!w.z.calls.some((c) => c.method !== 'GET' && c.path.startsWith(`/groups/${OWN}/`)), 'no write');
+	assert.equal(w.own.objects.get(note.key).version, note.version);
+	// Someone else added as well: the same note, brought up to date at its version.
+	w.own.meta.members = [AMYBO_UID, 8000002];
+	rediscover(w);
+	await run(w);
+	assert.deepEqual(amyboMade(w.own).map((o) => o.key), [note.key], 'updated in place, not a second note');
+	const updated = w.own.objects.get(note.key);
+	assert.ok(updated.version > note.version);
+	assert.match(updated.data.note, /settings\/members">Members Settings<\/a>, remove everyone except you and amybo\./);
+	assert.match(updated.data.note, /File Editing/);
+	const upd = w.z.writes.at(-1);
+	assert.deepEqual([upd.body[0].key, upd.body[0].version], [note.key, note.version]);
+	// Fixed: the note is deleted (at its version) before the group is read, and syncing starts.
+	w.own.meta.fileEditing = 'none';
+	w.own.meta.members = [AMYBO_UID];
+	rediscover(w);
+	w.z.calls.length = 0;
+	const r4 = await run(w);
+	assert.deepEqual(r4.discovered.added, [OWN]);
+	assert.ok(!w.own.objects.has(note.key), 'the note is gone');
+	const del = w.z.calls.findIndex((c) => c.method === 'DELETE' && c.path === `/groups/${OWN}/items/${note.key}`);
+	assert.ok(del >= 0);
+	assert.ok(del < w.z.calls.findIndex((c) => c.method === 'GET' && c.path.startsWith(`/groups/${OWN}/items`)), 'deleted before syncing starts');
+	assert.deepEqual(r4.people.find((p) => p.userId === -OWN).created.map((c) => c.key), ['OPAPER01']);
+	assert.deepEqual(noteCopies(w), [], 'never copied into the AMYBO group');
+	assert.deepEqual(notesMeta(w), {});
+});
+
+test('no key: a group refused by the re-check before a sync gets the note too, and the admin hears it was left', async () => {
+	const w = noKeyWorld([[OWN, {}]]);
+	canWrite(w);
+	ownPaper(w, 'OPAPER01', []);
+	await run(w);
+	w.own.meta.members = [AMYBO_UID, 8000002];
+	ownPaper(w, 'OPAPER02', []);
+	due(w);
+	const r = await run(w);
+	assert.equal(r.people[0].status, 'refused');
+	const notes = amyboMade(w.own);
+	assert.equal(notes.length, 1);
+	assert.match(notes[0].data.note, /Members Settings/);
+	assert.match(outbox(w).find((m) => /No longer synced/.test(m.text_body)).text_body, /has other members in it.*A note telling the owner how to fix it was left in their group\./);
+	assert.deepEqual(noteCopies(w), []);
+});
+
+test('no key: nothing the AMYBO account made in a group is synced: known by who made it, or by the note\'s key', async () => {
+	const w = noKeyWorld([[OWN, {}]]);
+	canWrite(w);
+	ownPaper(w, 'OPAPER01', []);
+	// One the AMYBO account made (createdByUser), and the account's last note, whose delete keeps failing (known by key).
+	w.own.put('AMYNOTE1', { itemType: 'note', note: '<p>made by the AMYBO account</p>', tags: [], collections: [], relations: {} }).createdBy = AMYBO_UID;
+	const kept = w.own.put('AMYNOTE2', { itemType: 'note', note: '<h1>AMYBO can’t sync this group yet</h1>', tags: [], collections: [], relations: {} });
+	w.DB.raw.prepare("INSERT INTO zotero_meta (name, value) VALUES ('nokey_notes', ?)").run(JSON.stringify({ [OWN]: { why: 'files', key: 'AMYNOTE2', version: kept.version } }));
+	const f = w.z.fetch;
+	w.z.fetch = (url, init) => (init?.method === 'DELETE' ? Promise.resolve(new Response('Server error', { status: 500 })) : f(url, init));
+	const r = await run(w);
+	const p = r.people.find((x) => x.userId === -OWN);
+	assert.deepEqual(p.created.map((c) => c.key), ['OPAPER01'], 'only the paper (first full look: keys only)');
+	assert.deepEqual(p.errors, [], 'a note that could not be deleted is not an error of the run');
+	assert.deepEqual(noteCopies(w), []);
+	assert.equal(notesMeta(w)[OWN].key, 'AMYNOTE2', 'kept, tried again next time');
+	// Changed later (the owner edits them; a new paper too): still never synced, by the since look either.
+	w.own.edit('AMYNOTE1', { note: '<p>made by the AMYBO account, edited</p>' });
+	w.own.edit('AMYNOTE2', { note: '<h1>AMYBO can’t sync this group yet</h1><p>edited</p>' });
+	ownPaper(w, 'OPAPER02', []);
+	due(w);
+	const r2 = (await run(w)).people.find((x) => x.userId === -OWN);
+	assert.deepEqual(r2.created.map((c) => c.key), ['OPAPER02']);
+	assert.deepEqual(noteCopies(w), []);
+	assert.equal(w.DB.raw.prepare("SELECT COUNT(*) AS n FROM zotero_items WHERE source_key LIKE 'AMYNOTE%'").get().n, 0);
+	// The delete works again: the note goes.
+	w.z.fetch = f;
+	due(w);
+	await run(w);
+	assert.ok(!w.own.objects.has('AMYNOTE2'));
+	assert.deepEqual(notesMeta(w), {});
+});
+
+test('no key: the note cannot be written (no write access, or Library Editing admins only): the admin email says so, the run carries on', async () => {
+	// The AMYBO account's key is Read Only for groups (as now).
+	const w = noKeyWorld([[OWN, { fileEditing: 'members' }], [7000041, {}]]);
+	const r = await run(w);
+	assert.match(r.discovered.refused[0].noteError, /write access/);
+	assert.deepEqual(r.discovered.added, [7000041], 'the other group is still started');
+	assert.equal(amyboMade(w.own).length, 0);
+	const mail = () => outbox(w).filter((m) => /groups shared/.test(m.subject));
+	assert.match(mail()[0].text_body, /group 7000001.*allows files.*could not be left in their group: Zotero refused the AMYBO account write access to it \(its key needs Default Group Permissions Read\/Write/);
+	// Write allowed, but the group lets only admins edit: refused the same way; tried again hourly, the admin not told again.
+	canWrite(w);
+	w.own.meta.libraryEditing = 'admins';
+	rediscover(w);
+	w.z.calls.length = 0;
+	await run(w);
+	assert.equal(w.z.calls.filter((c) => c.method === 'POST' && c.path === `/groups/${OWN}/items`).length, 1, 'tried again');
+	assert.equal(amyboMade(w.own).length, 0);
+	assert.equal(mail().length, 1, 'told once');
+	// Editing opened to members: the note is left at the next look, without a second email (the reasons are the same).
+	w.own.meta.libraryEditing = 'members';
+	rediscover(w);
+	await run(w);
+	assert.equal(amyboMade(w.own).length, 1);
+	assert.equal(mail().length, 1);
 });
