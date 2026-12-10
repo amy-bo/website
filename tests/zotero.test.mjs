@@ -748,7 +748,7 @@ test('wake: at most once a minute per person, and limited per address', async ()
 
 test('Open Zotero link: wakes, then opens the AMYBO closed collection on zotero.org (else the library); only ever zotero.org', () => {
 	const tok = 'wake'.repeat(8); // a well-formed stand-in
-	assert.equal(wl.OPEN_ZOTERO_LABEL, 'Open Zotero');
+	assert.equal(wl.OPEN_ZOTERO_LABEL, 'Zotero');
 	assert.equal(wl.openZoteroLink('https://amybo.org', tok, '4NKIVFNP'), `https://amybo.org/zotero/sync/#wake=${tok}&c=4NKIVFNP`);
 	assert.equal(wl.openZoteroLink('https://amybo.org', tok, null), `https://amybo.org/zotero/sync/#wake=${tok}`);
 	assert.deepEqual(wl.readOpenZoteroFragment(`#wake=${tok}&c=4NKIVFNP`), { token: tok, to: 'https://www.zotero.org/mylibrary/collections/4NKIVFNP' });
