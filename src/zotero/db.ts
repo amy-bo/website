@@ -1,4 +1,4 @@
-// Zotero sync: the D1 tables (eventsandeye/migrations/0018_zotero_sync.sql, 0019_zotero_adaptive.sql, 0021_zotero_folders.sql).
+// Zotero sync: the D1 tables (eventsandeye/migrations/0018_zotero_sync.sql, 0019_zotero_adaptive.sql, 0021_zotero_folders.sql, 0022_zotero_source.sql).
 import type { D1Database } from '@cloudflare/workers-types';
 import { type GroupEntry, type GroupLookup, groupEntry, type ZoteroData } from './core';
 
@@ -29,6 +29,11 @@ export interface PersonRow {
 	subtree?: string | null;
 	scan?: string | null;
 	failures?: string | null;
+	/** Migration 0022: "users/<id>" or "groups/<id>"; null = "users/<user_id>". */
+	source?: string | null;
+	/** Migration 0022: 'amybo' for a group shared with the AMYBO account (no key; user_id is -<group id>); else a key. */
+	via?: string | null;
+	owner_id?: number | null;
 }
 export interface ItemRow {
 	user_id: number;
@@ -107,7 +112,7 @@ export async function indexSize(db: D1Database): Promise<number> {
 	return (await db.prepare('SELECT COUNT(*) AS n FROM zotero_group_index').first<{ n: number }>())?.n ?? 0;
 }
 
-/** Lookups over the index. same_as is a JSON array; LIKE narrows, the exact check is in JS. */
+/** Lookups over the index. same_as is a JSON array; instr narrows, the exact check is in JS. */
 export function indexLookup(db: D1Database): GroupLookup {
 	const many = async (sql: string, v: string) => ((await db.prepare(sql).bind(v).all<IndexRow>()).results ?? []).map(fromRow);
 	return {
@@ -116,7 +121,9 @@ export function indexLookup(db: D1Database): GroupLookup {
 			return r ? fromRow(r) : undefined;
 		},
 		async bySameAs(uri) {
-			return (await many("SELECT * FROM zotero_group_index WHERE same_as LIKE '%' || ? || '%'", JSON.stringify(uri))).filter((e) => e.sameAs.includes(uri));
+			// instr, not LIKE: D1 refuses LIKE patterns over 50 bytes ("LIKE or GLOB pattern too complex"), and a group
+			// item's URI in quotes with the wildcards is longer than that (found live, 10 Dec 2026).
+			return (await many('SELECT * FROM zotero_group_index WHERE instr(same_as, ?) > 0', JSON.stringify(uri))).filter((e) => e.sameAs.includes(uri));
 		},
 		byDoi: (doi) => many('SELECT * FROM zotero_group_index WHERE doi = ? AND parent IS NULL', doi),
 		byTitle: (tk) => many('SELECT * FROM zotero_group_index WHERE title_key = ? AND parent IS NULL', tk),

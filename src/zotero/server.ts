@@ -10,9 +10,9 @@
 import { notifyEmail } from '../../eventsandeye/src/env';
 import { randomToken } from '../../eventsandeye/src/util';
 import { ZoteroClient, ZoteroHttpError, ZoteroPause } from './api';
-import { checkAccess, COLLECTION_NAME, encryptKey, findGroupCopy, isKeyShape, type KeyInfo, keyHash, stopHash, wakeHash, ZoteroUserError, type ZoteroData, hashHex } from './core';
-import { getPerson, indexLookup, indexSize, log, nowIso, parseJson, type PersonRow } from './db';
-import { findCollections, type ZoteroEnv } from './sync';
+import { classifyKey, COLLECTION_NAME, isGroupSource, encryptKey, findGroupCopy, isKeyShape, type KeyInfo, keyHash, stopHash, wakeHash, ZoteroUserError, type ZoteroData, hashHex } from './core';
+import { getMeta, getPerson, indexLookup, indexSize, log, nowIso, parseJson, type PersonRow } from './db';
+import { findCollections, type GroupData, otherMembers, type ZoteroEnv } from './sync';
 
 export type Ctx = EventContext<ZoteroEnv, string, Record<string, unknown>>;
 export interface ServerOptions {
@@ -69,8 +69,30 @@ function readKey(body: Record<string, unknown>): string {
 	return key;
 }
 
-/** /keys/current, plus the collection. Shared by check and start. */
-async function inspect(key: string, o: ServerOptions) {
+/**
+ * What /groups/<id> says about the group a group key reads: its name, and why it may not be used. It must be the key
+ * owner's own group (they are its owner), Private Membership with the library readable by members only, and nobody else
+ * in it but the AMYBO account (amyboUid, if known): anyone else's papers there would be shared as the owner's.
+ */
+export interface GroupInfo { id: number; name: string; problems: string[] }
+export async function groupInfo(client: ZoteroClient, id: string, userId: number, key: string, amyboUid?: number): Promise<GroupInfo> {
+	const g = (await client.get<{ data?: GroupData }>(`/groups/${id}`, key)).data?.data ?? {};
+	const name = String(g.name ?? `group ${id}`);
+	const problems: string[] = [];
+	if (g.owner !== userId) problems.push(`"${name}" is not your own group: someone else owns it. Make a private group of your own for your closed-access papers, and a key that reads only that group.`);
+	if (g.type !== 'Private' || g.libraryReading !== 'members') problems.push(`"${name}" is public: anyone can see its papers' details on zotero.org. In the group's settings on zotero.org, set Group Type to Private Membership, then press Check again.`);
+	const others = otherMembers(g, amyboUid).filter((x) => x !== userId);
+	if (others.length) problems.push(`${others.length} other ${others.length === 1 ? 'person is' : 'people are'} in "${name}". Their papers would be shared as yours, so only you may be in it: remove them in the group's member settings, or make a new group with only you in it.`);
+	return { id: Number(id), name, problems };
+}
+
+/** The AMYBO account's Zotero user number, as the cron's last look at its groups found it (0 if not known). */
+async function amyboUserId(ctx: Ctx): Promise<number> {
+	return Number(await getMeta(ctx.env.DB, 'amybo_uid').catch(() => null)) || 0;
+}
+
+/** /keys/current, which kind of key it is, plus the collection (personal) or the group (group). Shared by check and start. */
+async function inspect(key: string, o: ServerOptions, amyboGroupId: string, amyboUid?: number) {
 	const client = new ZoteroClient({ fetch: o.fetch, budget: 12 });
 	let info: KeyInfo;
 	try {
@@ -80,37 +102,51 @@ async function inspect(key: string, o: ServerOptions) {
 		throw e;
 	}
 	if (!info || typeof info.userID !== 'number') throw new ZoteroUserError('Zotero did not say whose key this is. Please try again.');
-	const access = checkAccess(info);
-	const collections = access.ok ? await findCollections(client, info.userID, key) : [];
-	return { client, info, access, collections };
+	const access = classifyKey(info, amyboGroupId);
+	const collections = access.ok && access.kind === 'personal' ? await findCollections(client, info.userID, key) : [];
+	let group: GroupInfo | null = null;
+	if (access.ok && access.source && isGroupSource(access.source)) {
+		const id = access.source.slice('groups/'.length);
+		// Fails closed: a group whose settings cannot be read is not used.
+		group = await groupInfo(client, id, info.userID, key, amyboUid).catch(() => ({ id: Number(id), name: `group ${id}`, problems: ['Zotero would not tell us about this group just now, so we cannot check that it is private and yours alone. Please try again in a minute.'] }));
+		if (group.problems.length) {
+			access.problems.push(...group.problems);
+			access.ok = false;
+		}
+	}
+	return { client, info, access, collections, group };
 }
 
 export async function postCheck(ctx: Ctx, o: ServerOptions) {
 	const body = await readBody(ctx.request);
 	await limit(ctx);
 	const key = readKey(body);
-	const { client, info, access, collections } = await inspect(key, o);
+	const gid = ctx.env.ZOTERO_GROUP_ID || '6719845';
+	const { client, info, access, collections, group } = await inspect(key, o, gid, await amyboUserId(ctx));
 	const person = await getPerson(ctx.env.DB, info.userID);
 	const out = {
 		ok: true,
 		user: { id: info.userID, name: info.displayName || info.username || String(info.userID) },
 		access,
+		/** "personal": AMYBO closed in their personal library; "group": all of their own private group. */
+		kind: access.kind,
+		group: group ? { id: group.id, name: group.name } : null,
 		syncing: person?.status === 'active' || person?.status === 'no-collection',
 		collection: null as null | { key: string; name: string; others: number; papers: { title: string; who: string; year: string; doi: string; status: string }[]; total: number; truncated: boolean },
 	};
-	if (!access.ok || !collections.length) return out;
-	const c = collections[0];
-	const top = await client.getAll<{ key: string; data: ZoteroData; meta?: { creatorSummary?: string; parsedDate?: string } }>(`/users/${info.userID}/collections/${c.key}/items/top?format=json&sort=title`, key, { max: PREVIEW_MAX });
+	if (!access.ok || (!collections.length && !group)) return out;
+	const c = group ? { key: '*', name: group.name } : collections[0];
+	const path = group ? `/groups/${group.id}/items/top` : `/users/${info.userID}/collections/${c.key}/items/top`;
+	const top = await client.getAll<{ key: string; data: ZoteroData; meta?: { creatorSummary?: string; parsedDate?: string } }>(`${path}?format=json&sort=title`, key, { max: PREVIEW_MAX });
 	const groupKnown = (await indexSize(ctx.env.DB)) > 0;
 	const look = indexLookup(ctx.env.DB);
-	const gid = ctx.env.ZOTERO_GROUP_ID || '6719845';
 	const papers = [];
 	for (const it of top?.items ?? []) {
 		let status = 'new: will be added';
 		if (it.data.itemType === 'attachment') status = 'a file on its own: skipped';
 		else if (groupKnown) {
 			const row = await ctx.env.DB.prepare('SELECT group_key, state FROM zotero_items WHERE user_id = ? AND source_key = ?').bind(info.userID, it.key).first<{ group_key: string | null; state: string }>();
-			const m = await findGroupCopy(it, info.userID, gid, look, row?.group_key);
+			const m = await findGroupCopy(it, access.source!, gid, look, row?.group_key);
 			status = m.kind === 'none' ? 'new: will be added'
 				: m.kind === 'same-doi' || m.kind === 'same-title' ? 'already in the group, not linked: left alone (tell Martin)'
 				: m.kind === 'group-deleted' ? 'deleted from the group: not added again'
@@ -118,7 +154,7 @@ export async function postCheck(ctx: Ctx, o: ServerOptions) {
 		} else if (it.data.relations && JSON.stringify(it.data.relations).includes(`/groups/${gid}/items/`)) status = 'already in the group: kept up to date';
 		papers.push({ title: String(it.data.title || '(untitled)').replace(/<[^>]+>/g, '').slice(0, 200), who: it.meta?.creatorSummary ?? '', year: it.meta?.parsedDate?.slice(0, 4) ?? '', doi: String(it.data.DOI ?? ''), status });
 	}
-	out.collection = { key: c.key, name: c.name, others: collections.length - 1, papers, total: top?.items.length ?? 0, truncated: (top?.items.length ?? 0) >= PREVIEW_MAX };
+	out.collection = { key: c.key, name: c.name, others: Math.max(0, collections.length - 1), papers, total: top?.items.length ?? 0, truncated: (top?.items.length ?? 0) >= PREVIEW_MAX };
 	return out;
 }
 
@@ -127,8 +163,9 @@ export async function postStart(ctx: Ctx, o: ServerOptions) {
 	await limit(ctx);
 	const key = readKey(body);
 	if (!ctx.env.ZOTERO_KEY_SECRET) throw new ZoteroUserError('Syncing is not switched on yet. Please try again later.', 503);
-	const { info, access, collections } = await inspect(key, o);
-	if (!access.ok) throw new ZoteroUserError(`This key can't be used yet. ${access.problems.join(' ')}`);
+	const { info, access, collections, group } = await inspect(key, o, ctx.env.ZOTERO_GROUP_ID || '6719845', await amyboUserId(ctx));
+	if (!access.ok || !access.source) throw new ZoteroUserError(`This key can't be used yet. ${access.problems.join(' ')}`);
+	const source = access.source;
 	const db = ctx.env.DB;
 	const token = randomToken(24);
 	// The wake token: its own secret, so a bookmarked "Open Zotero" link can never stop the sync.
@@ -136,8 +173,18 @@ export async function postStart(ctx: Ctx, o: ServerOptions) {
 	const now = nowIso();
 	const set = {
 		username: info.username ?? null, display_name: info.displayName ?? null, key_enc: await encryptKey(ctx.env.ZOTERO_KEY_SECRET, key), key_hash: await keyHash(key), stop_hash: await stopHash(token), wake_hash: await wakeHash(wake),
-		collection_key: collections[0]?.key ?? null, status: collections.length ? 'active' : 'no-collection',
+		collection_key: group ? null : collections[0]?.key ?? null, status: group || collections.length ? 'active' : 'no-collection',
 	};
+	// One sign-up per Zotero user. Signing up again with the other kind of key replaces the first: the papers from the
+	// old source keep their group copies, no longer updated, and the new source starts from scratch.
+	const before = await getPerson(db, info.userID);
+	if (before && (before.source || `users/${info.userID}`) !== source) {
+		await db.prepare("UPDATE zotero_items SET state = 'removed', removed_at = ? WHERE user_id = ? AND state <> 'removed'").bind(nowIso(), info.userID).run();
+		await db.prepare('UPDATE zotero_people SET lib_version = 0, target_version = NULL, pending = NULL, scan = NULL, subtree = NULL, failures = NULL WHERE user_id = ?').bind(info.userID).run();
+		await log(db, info.userID, 'source-changed', `${before.source || `users/${info.userID}`} -> ${source}`);
+		// Their old group, if it was also shared the no-key way, stays off (as if stopped), not picked up again by the look.
+		if (before.source && isGroupSource(before.source)) await db.prepare("UPDATE zotero_people SET status = 'stopped', stop_reason = 'the owner switched to another way', updated_at = ? WHERE via = 'amybo' AND source = ? AND status = 'covered'").bind(nowIso(), before.source).run();
+	}
 	// A key already used by someone else's row cannot happen (keys belong to one user), but a re-used key from an earlier
 	// sign-up of the same person is fine: the row is theirs.
 	await db.prepare('UPDATE zotero_people SET key_hash = NULL WHERE key_hash = ? AND user_id <> ?').bind(set.key_hash, info.userID).run();
@@ -149,10 +196,13 @@ export async function postStart(ctx: Ctx, o: ServerOptions) {
 			lib_version = CASE WHEN zotero_people.collection_key IS excluded.collection_key THEN zotero_people.lib_version ELSE 0 END`)
 		.bind(info.userID, set.username, set.display_name, set.key_enc, set.key_hash, set.stop_hash, set.collection_key, set.status, now, now)
 		.run();
-	await db.prepare('UPDATE zotero_people SET wake_hash = ?, woken_at = NULL WHERE user_id = ?').bind(set.wake_hash, info.userID).run();
-	await log(db, info.userID, 'started', `${set.display_name || set.username || info.userID}${collections.length ? '' : ` (no "${COLLECTION_NAME}" collection yet)`}`);
-	// collectionKey: for the "Open Zotero" link (src/zotero/wake-link.ts), which opens that collection on zotero.org.
-	return { ok: true, token, wake, collectionKey: set.collection_key, status: set.status, name: set.display_name || set.username || String(info.userID) };
+	await db.prepare('UPDATE zotero_people SET wake_hash = ?, woken_at = NULL, source = ? WHERE user_id = ?').bind(set.wake_hash, source, info.userID).run();
+	// The same group shared the no-key way too (the AMYBO account added to it): the key's sign-up takes over.
+	// (A group the admin blocked stays blocked.)
+	if (group) await db.prepare("UPDATE zotero_people SET status = 'covered', updated_at = ? WHERE via = 'amybo' AND source = ? AND status <> 'blocked'").bind(now, source).run();
+	await log(db, info.userID, 'started', `${set.display_name || set.username || info.userID}: ${group ? `group ${group.id}` : collections.length ? COLLECTION_NAME : `no "${COLLECTION_NAME}" collection yet`}`);
+	// collectionKey / groupId: for the "Zotero" link (src/zotero/wake-link.ts), which opens that collection or group.
+	return { ok: true, token, wake, collectionKey: set.collection_key, groupId: group?.id ?? null, kind: access.kind, status: set.status, name: set.display_name || set.username || String(info.userID) };
 }
 
 async function personFor(ctx: Ctx, body: Record<string, unknown>): Promise<PersonRow | null> {
@@ -168,6 +218,9 @@ export async function postStop(ctx: Ctx) {
 	const p = await personFor(ctx, body);
 	if (!p || !p.key_enc) return { ok: true, stopped: true, already: true };
 	await ctx.env.DB.prepare("UPDATE zotero_people SET status = 'stopped', stop_reason = 'stopped by the person', key_enc = NULL, key_hash = NULL, stop_hash = NULL, wake_hash = NULL, pending = NULL, updated_at = ? WHERE user_id = ?").bind(nowIso(), p.user_id).run();
+	// The same group shared the no-key way too: Stop means stop, so that row stops as well, and the AMYBO account's
+	// hourly look does not start it again (only the owner signing up again, or taking the account out and adding it back).
+	if (p.source && isGroupSource(p.source)) await ctx.env.DB.prepare("UPDATE zotero_people SET status = 'stopped', stop_reason = 'the owner stopped the sync', pending = NULL, scan = NULL, updated_at = ? WHERE via = 'amybo' AND source = ?").bind(nowIso(), p.source).run();
 	await log(ctx.env.DB, p.user_id, 'stopped', 'pressed Stop syncing');
 	return { ok: true, stopped: true };
 }

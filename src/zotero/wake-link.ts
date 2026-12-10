@@ -14,12 +14,16 @@ const TOKEN_RE = /^[A-Za-z0-9_-]{20,64}$/;
  * Library" link is /mylibrary; the web library treats a path it cannot match to a user (here "mylibrary") as the
  * signed-in user's library and still opens the collection named after it. Not signed in, zotero.org asks them to.
  */
-export function zoteroLibraryUrl(collectionKey?: string | null): string {
+export function zoteroLibraryUrl(collectionKey?: string | null, groupId?: number | string | null): string {
+	// A private group of their own (the other way to sign up): its library. zotero.org corrects the name part of the path
+	// ("group") to the group's own and opens its library; not signed in, it asks them to.
+	if (groupId != null && /^\d{1,12}$/.test(String(groupId))) return `https://www.zotero.org/groups/${groupId}/group/library`;
 	return collectionKey && COLLECTION_RE.test(collectionKey) ? `https://www.zotero.org/mylibrary/collections/${collectionKey}` : 'https://www.zotero.org/mylibrary';
 }
 
-export function openZoteroLink(origin: string, token: string, collectionKey?: string | null): string {
-	return `${origin}/zotero/sync/#wake=${encodeURIComponent(token)}${collectionKey && COLLECTION_RE.test(collectionKey) ? `&c=${collectionKey}` : ''}`;
+export function openZoteroLink(origin: string, token: string, collectionKey?: string | null, groupId?: number | null): string {
+	const where = groupId != null && /^\d{1,12}$/.test(String(groupId)) ? `&g=${groupId}` : collectionKey && COLLECTION_RE.test(collectionKey) ? `&c=${collectionKey}` : '';
+	return `${origin}/zotero/sync/#wake=${encodeURIComponent(token)}${where}`;
 }
 
 /** The link's fragment: the token (if well formed) and where to go (always somewhere on zotero.org). */
@@ -27,7 +31,7 @@ export function readOpenZoteroFragment(hash: string): { token: string | null; to
 	const q = new URLSearchParams(hash.replace(/^#/, ''));
 	if (!q.has('wake')) return null;
 	const token = q.get('wake') ?? '';
-	return { token: TOKEN_RE.test(token) ? token : null, to: zoteroLibraryUrl(q.get('c')) };
+	return { token: TOKEN_RE.test(token) ? token : null, to: zoteroLibraryUrl(q.get('c'), q.get('g')) };
 }
 
 /**

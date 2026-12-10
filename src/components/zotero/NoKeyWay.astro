@@ -1,0 +1,15 @@
+---
+// The no-key way on the Zotero sync page: its content is shown only when the AMYBO Zotero account's user name is set,
+// or, with `off`, only when it is not. `name` renders the name itself. One setting for the page and the cron alike:
+// ZOTERO_AMYBO_ACCOUNT in workers/cron/wrangler.toml, read here at build time (empty: the no-key way is off).
+import cronToml from '../../../workers/cron/wrangler.toml?raw';
+
+interface Props {
+	off?: boolean;
+	name?: boolean;
+}
+const account = /^ZOTERO_AMYBO_ACCOUNT\s*=\s*"([^"]*)"/m.exec(cronToml)?.[1]?.trim() ?? '';
+const { off = false, name = false } = Astro.props;
+---
+
+{name ? <strong>{account}</strong> : Boolean(account) !== off && <slot />}

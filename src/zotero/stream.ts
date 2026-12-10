@@ -86,6 +86,8 @@ const userTopic = (topic: unknown) => {
 	const m = /^\/users\/(\d+)$/.exec(String(topic ?? ''));
 	return m ? Number(m[1]) : null;
 };
+/** A person's topic: their personal library, or the private group they sync from (zotero_people.source). */
+const topicOf = (userId: number, source: string | null | undefined) => `/${source || `users/${userId}`}`;
 
 export class StreamCore {
 	private readonly d: StreamDeps;
@@ -95,6 +97,8 @@ export class StreamCore {
 	private reconciling: Promise<void> | null = null;
 	/** Subscribed on the open connection: user id -> key hash and key (memory only). */
 	private subs = new Map<number, Sub>();
+	/** Topic ("/users/<id>" or "/groups/<id>") to the person it is for. */
+	private topics = new Map<string, number>();
 	/** A subscription sent and not yet answered. */
 	private waiting: Waiting | null = null;
 	private retryMs = 10_000;
@@ -276,7 +280,7 @@ export class StreamCore {
 				return;
 			}
 			case 'topicUpdated': {
-				const id = userTopic(m.topic);
+				const id = this.topics.get(String(m.topic)) ?? userTopic(m.topic);
 				if (id == null || !this.subs.has(id)) return;
 				this.note(`topicUpdated ${m.topic} version ${m.version}`);
 				void this.schedule(id, `change at ${new Date(this.now()).toISOString()} (version ${m.version})`);
@@ -284,7 +288,7 @@ export class StreamCore {
 			}
 			case 'topicRemoved': {
 				// Lost access to their own library: most likely the key was deleted. Their sync finds out.
-				const id = userTopic(m.topic);
+				const id = this.topics.get(String(m.topic)) ?? userTopic(m.topic);
 				if (id == null || !this.subs.has(id)) return;
 				this.note(`topicRemoved ${m.topic}`);
 				void this.schedule(id, 'topic removed', 0);
@@ -296,7 +300,7 @@ export class StreamCore {
 	}
 
 	/** Send one key's subscription and wait for Zotero's answer. */
-	private subscribe(userId: number, key: string): Promise<boolean> {
+	private subscribe(userId: number, key: string, topic = `/users/${userId}`): Promise<boolean> {
 		const ws = this.ws;
 		if (!ws || this.waiting) return Promise.resolve(false);
 		return new Promise<boolean>((resolve) => {
@@ -313,7 +317,7 @@ export class StreamCore {
 			}, REPLY_MS);
 			this.waiting = { userId, sentAt: this.now(), resolve: finish };
 			try {
-				ws.send(JSON.stringify({ action: 'createSubscriptions', subscriptions: [{ apiKey: key, topics: [`/users/${userId}`] }] }));
+				ws.send(JSON.stringify({ action: 'createSubscriptions', subscriptions: [{ apiKey: key, topics: [topic] }] }));
 			} catch {
 				this.waiting = null;
 				finish(false);
@@ -328,7 +332,7 @@ export class StreamCore {
 		return this.reconciling;
 	}
 	private async reconcileNow() {
-		const rows = ((await this.db.prepare("SELECT user_id, key_hash, key_enc FROM zotero_people WHERE status IN ('active', 'no-collection') AND key_enc IS NOT NULL AND key_hash IS NOT NULL").all<{ user_id: number; key_hash: string; key_enc: string }>()).results ?? []);
+		const rows = ((await this.db.prepare("SELECT user_id, key_hash, key_enc, source FROM zotero_people WHERE status IN ('active', 'no-collection') AND key_enc IS NOT NULL AND key_hash IS NOT NULL").all<{ user_id: number; key_hash: string; key_enc: string; source: string | null }>()).results ?? []);
 		const want = new Map(rows.map((r) => [r.user_id, r]));
 		// Stopped, revoked, or a new key: take the old subscription off.
 		for (const [id, s] of [...this.subs]) {
@@ -356,12 +360,18 @@ export class StreamCore {
 			} catch {
 				continue; // the cron's sync reports an undecryptable key
 			}
-			const ok = await this.subscribe(r.user_id, key);
+			// TODO(push, off: ZOTERO_PUSH="false"): before turning push on, check the topics. A group key's topic is
+			// /groups/<id>, which Zotero only accepts from a key that can read that group; the no-key groups (via 'amybo',
+			// no key_enc, so not subscribed here) would need one subscription with the AMYBO account's key, listing its
+			// groups' topics, and a removed or stopped group's topic dropped. Test against the real stream first.
+			const topic = topicOf(r.user_id, r.source);
+			const ok = await this.subscribe(r.user_id, key, topic);
 			if (!ok) {
 				if (this.connected) this.note(`no answer to user ${r.user_id}'s subscription`);
 				break;
 			}
 			this.subs.set(r.user_id, { hash: r.key_hash, key });
+			this.topics.set(topic, r.user_id);
 			this.failures = 0;
 			this.note(`subscribed user ${r.user_id}`);
 			// Zotero: once connected, sync, so nothing that changed while not listening is missed.

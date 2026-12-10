@@ -24,6 +24,6 @@ export default {
 		// Hourly is plenty (the cron runs every 5 minutes), and keeps a failing Access sync from calling Cloudflare all day.
 		if (new Date(event.scheduledTime).getUTCMinutes() < 5) ctx.waitUntil(purgeRemote(env).then((r) => console.log('remote purge', JSON.stringify(r))).catch((e) => console.error('remote purge failed', e)));
 		ctx.waitUntil(ensureStream(env).catch((e) => console.error('zotero stream failed', e)));
-		ctx.waitUntil(runZoteroSync(env).then((r) => r.ran && console.log('zotero sync', JSON.stringify({ requests: r.requests, d1: r.d1, people: r.people.map((p) => ({ user: p.userId, status: p.status, created: p.created.length, updated: p.updated.length, unchanged: p.unchanged.length, skipped: p.skipped.length, removed: p.removed.length, unmatched: p.unmatched, left: p.left, failed: p.failed?.length ?? 0, errors: p.errors.length })) }))).catch((e) => console.error('zotero sync failed', e)));
+		ctx.waitUntil(runZoteroSync(env).then((r) => r.ran && console.log('zotero sync', JSON.stringify({ requests: r.requests, d1: r.d1, discovered: r.discovered, people: r.people.map((p) => ({ user: p.userId, status: p.status, created: p.created.length, updated: p.updated.length, unchanged: p.unchanged.length, skipped: p.skipped.length, removed: p.removed.length, unmatched: p.unmatched, left: p.left, failed: p.failed?.length ?? 0, errors: p.errors.length })) }))).catch((e) => console.error('zotero sync failed', e)));
 	},
 } satisfies ExportedHandler<Env>;
