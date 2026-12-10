@@ -34,11 +34,12 @@ export class FakeZotero {
 	 * keys: { [apiKey]: { userID, username, displayName, access } }; user: Library ('user'); group: Library ('group');
 	 * collections on the user library: [{ key, data: { name, parentCollection } }].
 	 */
-	constructor({ keys, user, group, collections = [] }) {
+	constructor({ keys, user, group, collections = [], groupCollections = [] }) {
 		this.keys = keys;
 		this.user = user;
 		this.group = group;
 		this.user.collections = new Map(collections.map((c) => [c.key, c]));
+		this.group.collections = new Map(groupCollections.map((c) => [c.key, c]));
 		this.calls = [];
 		this.writes = [];
 		this.revoked = new Set();
@@ -52,6 +53,8 @@ export class FakeZotero {
 		return null;
 	}
 	inCollection(o, ck) { return (o.data.collections ?? []).includes(ck); }
+	/** Add a folder to a library, as Zotero does (the library version goes up). */
+	addCollection(lib, key, name, parent = false) { lib.collections.set(key, { key, data: { name, parentCollection: parent } }); lib.version++; }
 
 	async fetch(url, init = {}) {
 		const u = new URL(url);
@@ -94,6 +97,18 @@ export class FakeZotero {
 					success[i] = k;
 				});
 				return json({ successful, success, unchanged: {}, failed }, { 'last-modified-version': String(lib.version) });
+			}
+			if (method === 'POST' && rest === '/collections') {
+				if (h['if-unmodified-since-version'] && Number(h['if-unmodified-since-version']) !== lib.version) return new Response('Library has been modified since the specified version', { status: 412 });
+				const successful = {}, success = {};
+				body.forEach((o, i) => {
+					const k = lib.newKey();
+					lib.collections.set(k, { key: k, data: { name: o.name, parentCollection: o.parentCollection || false } });
+					lib.version++;
+					successful[i] = { key: k, version: lib.version, data: { key: k, ...o } };
+					success[i] = k;
+				});
+				return json({ successful, success, unchanged: {}, failed: {} }, { 'last-modified-version': String(lib.version) });
 			}
 			const m = /^\/items\/([A-Z0-9]{8})$/.exec(rest);
 			if (method === 'PUT' && m) {

@@ -11,7 +11,7 @@ import { notifyEmail } from '../../eventsandeye/src/env';
 import { randomToken } from '../../eventsandeye/src/util';
 import { ZoteroClient, ZoteroHttpError, ZoteroPause } from './api';
 import { checkAccess, COLLECTION_NAME, encryptKey, findGroupCopy, isKeyShape, type KeyInfo, keyHash, stopHash, wakeHash, ZoteroUserError, type ZoteroData, hashHex } from './core';
-import { getPerson, indexLookup, indexSize, log, nowIso, type PersonRow } from './db';
+import { getPerson, indexLookup, indexSize, log, nowIso, parseJson, type PersonRow } from './db';
 import { findCollections, type ZoteroEnv } from './sync';
 
 export type Ctx = EventContext<ZoteroEnv, string, Record<string, unknown>>;
@@ -177,7 +177,13 @@ export async function postStatus(ctx: Ctx) {
 	const p = await personFor(ctx, body);
 	if (!p) return { ok: true, status: 'unknown' };
 	const counts = ((await ctx.env.DB.prepare('SELECT state, COUNT(*) AS n FROM zotero_items WHERE user_id = ? GROUP BY state').bind(p.user_id).all<{ state: string; n: number }>()).results ?? []).reduce((a: Record<string, number>, r: { state: string; n: number }) => ((a[r.state] = r.n), a), {} as Record<string, number>);
-	return { ok: true, status: p.status, name: p.display_name || p.username, lastSync: p.last_ok_at, lastError: p.last_error, counts };
+	// Folders under AMYBO closed with no match in the group, and how many of the person's papers came from each.
+	const folders: Record<string, number> = {};
+	for (const r of (await ctx.env.DB.prepare("SELECT unmatched FROM zotero_items WHERE user_id = ? AND unmatched IS NOT NULL AND state = 'synced'").bind(p.user_id).all<{ unmatched: string }>()).results ?? []) {
+		for (const path of parseJson<string[]>(r.unmatched, [])) folders[path] = (folders[path] ?? 0) + 1;
+	}
+	const unmatched = Object.entries(folders).sort(([a], [b]) => a.localeCompare(b)).map(([path, papers]) => ({ path, papers }));
+	return { ok: true, status: p.status, name: p.display_name || p.username, lastSync: p.last_ok_at, lastError: p.last_error, counts, unmatched };
 }
 
 /**

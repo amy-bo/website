@@ -135,6 +135,19 @@ every paper in their My Library collection **AMYBO closed** into the AMYBO group
 (`ZOTERO_GROUP_ID`, 6719845), within about 5 minutes while they are adding papers, within the hour otherwise (6 hours after a
 quiet week), until they press Stop on that page or delete the key at zotero.org.
 
+- **Folders:** papers in AMYBO closed and in every folder inside it, at any depth (`src/zotero/folders.ts`). A paper's
+  path under AMYBO closed (e.g. Fermentation › Yeast) is matched to the group's folders: names compared ignoring case,
+  accents, surrounding spaces and punctuation, with "&" as "and" and a trailing plural "s" dropped; first the whole path
+  from the group's top, then the deepest folder's name if exactly one group folder anywhere has it, then the same two
+  tests for each ancestor, nearest first. A paper in several folders goes in each match. With no match it goes in one
+  folder, `ZOTERO_INCOMING_COLLECTION` ("Incoming closed access"), found by name or made once: the only group folder this
+  code ever makes. Each path without a full match is emailed to `NOTIFY_EMAIL` once (with its paper count; also in the
+  cron log, `zotero_log` and the person's status on the sync page), and again once when the group gets a folder that
+  matches it; papers already in Incoming are not moved. Folders are set when the copy is made and, when the person moves
+  the paper (its folders changed, `zotero_items.folders`, migration `0021`), the newly matching folder is added. Nothing
+  is ever taken out of a group folder, and a copy already filed in the group does not also go into Incoming. Papers
+  directly in AMYBO closed go to `ZOTERO_GROUP_COLLECTION` if set, else stay unfiled. A 304 reads no folders; a change
+  reads the person's folder list once, plus each sub-folder's changes and keys.
 - **What goes:** item fields, creators, abstract, DOI, tags, child notes, and PDF highlights and comments as one child
   note. Every copy gets the tag `Closed Access`. **Never** files or attachments (not read, never sent).
 - **No duplicates:** an existing group copy is found by the earlier mapping, by `owl:sameAs` on the My Library item (what a

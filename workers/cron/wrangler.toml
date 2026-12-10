@@ -21,6 +21,9 @@ EVENTSANDEYE_URL = "https://github.com/andeyePro/eventsandeye"
 # last ZOTERO_ACTIVE_WINDOW_MINUTES, every ZOTERO_IDLE_MINUTES for everyone else. A check with nothing changed is one
 # request that Zotero answers 304. At most 20 people and 35 Zotero requests a run (people with recent changes first).
 ZOTERO_GROUP_ID = "6719845"
+# Papers in a folder under AMYBO closed go into the group folder that matches; with no match, into this one group folder
+# (found by name, made once if missing: the only group folder the sync ever makes), and the admin is emailed the path.
+ZOTERO_INCOMING_COLLECTION = "Incoming closed access"
 ZOTERO_ACTIVE_MINUTES = "5"
 ZOTERO_IDLE_MINUTES = "60"
 ZOTERO_ACTIVE_WINDOW_MINUTES = "60"

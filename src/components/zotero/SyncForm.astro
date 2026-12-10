@@ -36,6 +36,7 @@ const { contactHref } = Astro.props;
 			<li><strong>Goes to the group:</strong> each paper's details (title, authors, journal, year, abstract, DOI and the rest), its tags, your notes on it, and your PDF highlights and comments as one note. Each gets the tag <em>Closed Access</em>.</li>
 			<li><strong>Never goes:</strong> PDFs, snapshots or any other file. They stay in your library.</li>
 			<li><strong>From now on:</strong> add a paper to AMYBO closed and it appears in the group within about 5 minutes while you're adding papers, and otherwise within a few hours. Change your notes and the group copy follows. Take a paper out of AMYBO closed and its group copy stays, but stops updating.</li>
+			<li><strong>Folders:</strong> folders inside AMYBO closed are read too. Each paper goes into the AMYBO group's folder of the same name. If the group has none, it waits in an "Incoming closed access" folder for us to sort, and no new group folder is made.</li>
 		</ul>
 		<label class="choice"><input type="checkbox" id="zs-remember" /> <span>Keep the Stop and Zotero buttons on this browser (stored on this browser only, not your key).</span></label>
 		<p class="row"><button type="button" class="submit" id="zs-start">Start syncing</button></p>
@@ -95,7 +96,7 @@ const { contactHref } = Astro.props;
 
 	async function showRemembered(token: string) {
 		try {
-			const s = await post<{ status: string; name?: string; lastSync?: string; lastError?: string; counts?: Record<string, number> }>('/api/zotero/status', { token });
+			const s = await post<{ status: string; name?: string; lastSync?: string; lastError?: string; counts?: Record<string, number>; unmatched?: { path: string; papers: number }[] }>('/api/zotero/status', { token });
 			if (s.status === 'unknown' || s.status === 'stopped') { forgetAll(); if (tokenFromUrl) $('zs-stop-result').textContent = 'Syncing is already stopped.'; return; }
 			const c = s.counts ?? {};
 			$('zs-remembered-title').textContent = s.status === 'revoked' ? 'Syncing has stopped: Zotero no longer accepts your key.' : s.status === 'no-collection' ? 'Syncing is on, but there is no AMYBO closed collection yet.' : `${s.name ? `${s.name}, your` : 'Your'} papers are syncing.`;
@@ -104,6 +105,7 @@ const { contactHref } = Astro.props;
 				c.removed ? `${c.removed} taken out of AMYBO closed (their group copies stay).` : '',
 				c.skipped ? `${c.skipped} left alone (already in the group, or a file on its own).` : '',
 				s.lastSync ? `Last checked ${new Date(s.lastSync).toLocaleString()}.` : 'Not checked yet: within a few minutes.',
+				s.unmatched?.length ? `No matching group folder yet for ${s.unmatched.map((u) => `${u.path} (${u.papers})`).join(', ')}: those papers wait in the group's Incoming closed access folder, and the organisers have been told.` : '',
 			].filter(Boolean).join(' ');
 			$('zs-stop-token').hidden = s.status === 'revoked';
 			$('zs-remembered').hidden = false;

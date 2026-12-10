@@ -14,6 +14,7 @@ const core = await import('../src/zotero/core.ts');
 const { runZoteroSync, schedule, isActive, isDormant, intervalMs } = await import('../src/zotero/sync.ts');
 const server = await import('../src/zotero/server.ts');
 const wl = await import('../src/zotero/wake-link.ts');
+const F = await import('../src/zotero/folders.ts');
 
 const FX = JSON.parse(readFileSync(new URL('./fixtures/zotero/libraries.json', import.meta.url), 'utf8'));
 const MIGRATIONS = new URL('../eventsandeye/migrations/', import.meta.url);
@@ -806,4 +807,173 @@ test('wake from the slow tier: a dormant person is checked at the next run, then
 	due(w);
 	await run(w, { now: () => tw + 61 * MIN });
 	assert.equal(person(w).next_due, tw + 121 * MIN, 'an hour after the wake with no change: hourly, not dormant');
+});
+
+// ---------- sub-folders: matched to the group's folders, else one Incoming folder (Martin, 10 Dec 2026) ----------
+
+const tree = (list) => F.folderTree(list.map(([key, name, parent]) => ({ key, data: { name, parentCollection: parent ?? false } })));
+
+test('folders: names match forgivingly: case, spaces, punctuation, & as and, a trailing plural s', () => {
+	for (const [a, b] of [['Yeast', 'yeasts'], ['  Fermentation ', 'fermentation'], ['Gas & Liquid', 'gas and liquid'], ['H2-oxidising bacteria', 'H2 oxidising bacterium'.replace('bacterium', 'bacteria')], ['Food: safety!', 'food safety'], ['Café', 'cafe']]) {
+		assert.equal(F.normName(a), F.normName(b), `${a} = ${b}`);
+	}
+	assert.notEqual(F.normName('Glass'), F.normName('Glas'), 'a double s is not a plural');
+	assert.notEqual(F.normName('Yeast'), F.normName('Yeast extract'));
+});
+
+test('folders: the full path first, then the folder\'s name if only one group folder has it, then the nearest ancestor', () => {
+	const g = tree([
+		['GFERM001', 'Fermentation'], ['GYEAST01', 'Yeasts', 'GFERM001'], ['GBACT001', 'Bacteria', 'GFERM001'],
+		['GREVW001', 'Reviews'], ['GBACT002', 'Bacteria', 'GREVW001'], ['GPROT001', 'Protein & Food'],
+	]);
+	assert.deepEqual(F.matchFolder(g, ['Fermentation', 'Yeast']), { key: 'GYEAST01', how: 'path', depth: 2 });
+	assert.deepEqual(F.matchFolder(g, ['Fermentation', 'bacteria']), { key: 'GBACT001', how: 'path', depth: 2 }, 'the full path wins over an ambiguous name');
+	assert.deepEqual(F.matchFolder(g, ['Misc', 'Yeast']), { key: 'GYEAST01', how: 'name', depth: 2 }, 'the name, found anywhere, when only one group folder has it');
+	assert.deepEqual(F.matchFolder(g, ['Reviews', 'Archaea']), { key: 'GREVW001', how: 'path', depth: 1 }, 'no Archaea: the nearest ancestor');
+	assert.deepEqual(F.matchFolder(g, ['Misc', 'Bacteria']), null, 'two Bacteria folders and no ancestor match: no match');
+	assert.deepEqual(F.matchFolder(g, ['Protein and food']), { key: 'GPROT001', how: 'path', depth: 1 });
+	assert.equal(F.matchFolder(g, ['zz sync test']), null);
+	assert.equal(F.matchFolder(g, []), null, 'AMYBO closed itself is not a folder to match');
+	assert.equal(F.findFolderByName(tree([['SUB00001', 'Incoming closed access', 'GREVW001'], ['TOP00001', 'incoming  closed-access']]), 'Incoming closed access'), 'TOP00001', 'Incoming found by name, top level first');
+});
+
+test('folders: filing: several folders, AMYBO closed itself, no match to Incoming (asked for only then), an ancestor reported', async () => {
+	const g = tree([['GFERM001', 'Fermentation'], ['GYEAST01', 'Yeast', 'GFERM001']]);
+	let asked = 0;
+	const incomingKey = async () => (asked++, 'GINCOM01');
+	assert.deepEqual(await F.fileInto({ paths: [['Fermentation', 'Yeast']], group: g, incomingKey }), { targets: ['GYEAST01'], unmatched: [], incoming: false });
+	assert.equal(asked, 0, 'Incoming is not looked for (or made) unless needed');
+	assert.deepEqual(await F.fileInto({ paths: [[]], group: g, rootCollection: 'GROOT001', incomingKey }), { targets: ['GROOT001'], unmatched: [], incoming: false });
+	assert.deepEqual(await F.fileInto({ paths: [['zz sync test'], ['Fermentation', 'Yeast'], ['Fermentation', 'Archaea']], group: g, incomingKey }), { targets: ['GFERM001', 'GINCOM01', 'GYEAST01'], unmatched: ['Fermentation › Archaea', 'zz sync test'], incoming: true });
+	assert.deepEqual(await F.fileInto({ paths: [['zz sync test']], group: g, incomingKey: null }), { targets: [], unmatched: ['zz sync test'], incoming: false }, 'already filed by hand: not into Incoming, still reported');
+});
+
+/** The fixture's person with folders: AMYBO closed › Fermentation › Yeasts › Deep, › zz sync test; the group with Fermentation › Yeast and Bacteria. */
+function folderWorld() {
+	const w = world();
+	w.z.addCollection(w.z.user, 'FERM0001', 'Fermentation', CK);
+	w.z.addCollection(w.z.user, 'YEAST001', 'Yeasts', 'FERM0001');
+	w.z.addCollection(w.z.user, 'DEEP0001', 'Deep', 'YEAST001');
+	w.z.addCollection(w.z.user, 'ZZTEST01', 'zz sync test', CK);
+	w.z.addCollection(w.z.user, 'BACT0001', 'Bacteria', 'FERM0001');
+	w.z.addCollection(w.z.user, 'OTHER001', 'Not AMYBO', false);
+	w.z.addCollection(w.z.group, 'GFERM001', 'Fermentation');
+	w.z.addCollection(w.z.group, 'GYEAST01', 'Yeast', 'GFERM001');
+	w.z.addCollection(w.z.group, 'GBACT001', 'Bacteria', 'GFERM001');
+	return w;
+}
+const paper = (w, key, collections, title = `Paper ${key}`) => w.z.user.put(key, { itemType: 'journalArticle', title, creators: [], DOI: `10.9999/${key.toLowerCase()}`, date: '2026', tags: [], collections, relations: {} });
+const groupCopy = (w, key) => w.z.group.objects.get(itemRow(w, key).group_key).data;
+const groupFolderNames = (w) => [...w.z.group.collections.values()].map((c) => c.data.name).sort();
+
+test('folders in a run: sub-folders read at any depth; copies filed in the matching group folder; a paper in two folders goes in both', async () => {
+	const w = folderWorld();
+	await signUp(w);
+	paper(w, 'PAPYEAST', ['YEAST001']);
+	paper(w, 'PAPDEEP1', ['DEEP0001']);
+	paper(w, 'PAPTWO01', ['YEAST001', 'BACT0001']);
+	paper(w, 'PAPOUT01', ['OTHER001']);
+	const r = (await run(w)).people[0];
+	assert.ok(r.created.some((c) => c.key === 'PAPDEEP1'), 'three levels down is read');
+	assert.ok(!r.created.some((c) => c.key === 'PAPOUT01'), 'a folder outside AMYBO closed is not');
+	assert.deepEqual(groupCopy(w, 'PAPYEAST').collections, ['GYEAST01'], 'Fermentation › Yeasts = Fermentation › Yeast');
+	assert.deepEqual(groupCopy(w, 'PAPDEEP1').collections, ['GYEAST01'], 'no Deep in the group: the nearest ancestor');
+	assert.deepEqual(r.unmatched, ['Fermentation › Yeasts › Deep'], 'and the path is reported');
+	assert.deepEqual([...groupCopy(w, 'PAPTWO01').collections].sort(), ['GBACT001', 'GYEAST01']);
+	assert.deepEqual(groupFolderNames(w), ['Bacteria', 'Fermentation', 'Yeast'], 'all matched: no folder made');
+	assert.equal(itemRow(w, 'PAPTWO01').folders, JSON.stringify(['BACT0001', 'YEAST001']));
+	// Martin's five papers sit in AMYBO closed itself: their copies' folders are left as they were.
+	for (const k of ['5HWMRI4T', 'UYRZF86C']) assert.deepEqual(groupCopy(w, k).collections, FX.group.find((o) => o.key === itemRow(w, k).group_key).data.collections);
+});
+
+test('folders: no match: one Incoming folder (made once, then reused), the path reported to the admin once with its count, and on the status page', async () => {
+	const w = folderWorld();
+	const s = await call(w, server.postStart, { key: USER_KEY });
+	paper(w, 'PAPZZ001', ['ZZTEST01']);
+	paper(w, 'PAPZZ002', ['ZZTEST01']);
+	await run(w);
+	const incoming = [...w.z.group.collections.values()].filter((c) => c.data.name === 'Incoming closed access');
+	assert.equal(incoming.length, 1, 'one Incoming folder');
+	assert.deepEqual(groupCopy(w, 'PAPZZ001').collections, [incoming[0].key]);
+	assert.deepEqual(groupCopy(w, 'PAPZZ002').collections, [incoming[0].key]);
+	assert.deepEqual(groupFolderNames(w), ['Bacteria', 'Fermentation', 'Incoming closed access', 'Yeast'], 'no other folder made');
+	let mail = outbox(w).filter((m) => /no match/.test(m.subject));
+	assert.equal(mail.length, 1);
+	assert.match(mail[0].text_body, /"zz sync test" \(Example Member\): 2 papers so far/);
+	// Another paper later: the same folder is reused, and nobody is told again.
+	paper(w, 'PAPZZ003', ['ZZTEST01']);
+	due(w);
+	await run(w);
+	assert.equal([...w.z.group.collections.values()].filter((c) => c.data.name === 'Incoming closed access').length, 1);
+	assert.deepEqual(groupCopy(w, 'PAPZZ003').collections, [incoming[0].key]);
+	assert.equal(outbox(w).filter((m) => /no match/.test(m.subject)).length, 1, 'told once');
+	const st = await call(w, server.postStatus, { token: s.body.token });
+	assert.deepEqual(st.body.unmatched, [{ path: 'zz sync test', papers: 3 }]);
+	// Martin then makes a matching group folder: he is told once; the papers in Incoming are not moved.
+	w.z.addCollection(w.z.group, 'GZZTEST1', 'ZZ Sync Tests');
+	due(w);
+	await run(w);
+	mail = outbox(w).filter((m) => /now has a match/.test(m.subject));
+	assert.equal(mail.length, 1);
+	assert.match(mail[0].text_body, /"zz sync test" now matches a group folder\. 3 papers from it are still in "Incoming closed access"/);
+	assert.deepEqual(groupCopy(w, 'PAPZZ001').collections, [incoming[0].key], 'not moved');
+	// A new paper there now goes to the new folder.
+	paper(w, 'PAPZZ004', ['ZZTEST01']);
+	due(w);
+	await run(w);
+	assert.deepEqual(groupCopy(w, 'PAPZZ004').collections, ['GZZTEST1']);
+});
+
+test('folders: a paper moved to another sub-folder is seen; the new folder is added, none taken away, folders added in the group kept', async () => {
+	const w = folderWorld();
+	await signUp(w);
+	paper(w, 'PAPMOVE1', ['YEAST001']);
+	await run(w);
+	assert.deepEqual(groupCopy(w, 'PAPMOVE1').collections, ['GYEAST01']);
+	// Someone files the copy in a group folder by hand too.
+	w.z.addCollection(w.z.group, 'GHAND001', 'Hand picked');
+	const gk = itemRow(w, 'PAPMOVE1').group_key;
+	w.z.group.edit(gk, { collections: ['GYEAST01', 'GHAND001'] });
+	// A change elsewhere in the paper, folders the same: its group folders are left alone.
+	w.z.user.edit('PAPMOVE1', { title: 'Paper PAPMOVE1, edited' });
+	due(w);
+	await run(w);
+	assert.deepEqual([...groupCopy(w, 'PAPMOVE1').collections].sort(), ['GHAND001', 'GYEAST01']);
+	// Moved from Yeasts to Bacteria (in Zotero that changes the paper's version).
+	w.z.user.edit('PAPMOVE1', { collections: ['BACT0001'] });
+	due(w);
+	const r = (await run(w)).people[0];
+	assert.ok(r.updated.some((u) => u.key === 'PAPMOVE1'), 'the move is seen');
+	assert.deepEqual([...groupCopy(w, 'PAPMOVE1').collections].sort(), ['GBACT001', 'GHAND001', 'GYEAST01'], 'added, nothing removed');
+	assert.equal(itemRow(w, 'PAPMOVE1').folders, JSON.stringify(['BACT0001']));
+	// Moved to a folder with no match: a copy already filed does not also go into Incoming; the path is still reported.
+	w.z.user.edit('PAPMOVE1', { collections: ['ZZTEST01'] });
+	due(w);
+	const r2 = (await run(w)).people[0];
+	assert.deepEqual(r2.unmatched, ['zz sync test']);
+	assert.ok(!groupFolderNames(w).includes('Incoming closed access'), 'no Incoming folder needed or made');
+	assert.deepEqual([...groupCopy(w, 'PAPMOVE1').collections].sort(), ['GBACT001', 'GHAND001', 'GYEAST01']);
+	// Moved out of AMYBO closed altogether: removed as before, the copy kept.
+	w.z.user.edit('PAPMOVE1', { collections: ['OTHER001'] });
+	due(w);
+	const r3 = (await run(w)).people[0];
+	assert.ok(r3.removed.some((x) => x.key === 'PAPMOVE1'));
+	assert.ok(w.z.group.objects.has(gk));
+});
+
+test('folders: a 304 still costs one request and reads no folders; a change reads the folder tree once', async () => {
+	const w = folderWorld();
+	await signUp(w);
+	await run(w);
+	w.z.calls.length = 0;
+	due(w);
+	const r = await run(w);
+	assert.equal(r.requests, 2, 'the group and the person: two 304s');
+	assert.ok(!w.z.calls.some((c) => /\/collections\?/.test(c.path)), 'no folder list read');
+	paper(w, 'PAPYEAS2', ['YEAST001']);
+	w.z.calls.length = 0;
+	due(w);
+	await run(w);
+	assert.equal(w.z.calls.filter((c) => /^\/users\/\d+\/collections\?/.test(c.path)).length, 1, 'the person\'s folders once');
+	assert.equal(w.z.calls.filter((c) => /^\/groups\/\d+\/collections\?/.test(c.path)).length, 1, 'the group\'s folders once');
 });

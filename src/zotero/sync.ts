@@ -20,6 +20,7 @@ import {
 	annotationsNote, type Annotation, COLLECTION_NAME, decryptKey, differs, findGroupCopy, type GroupEntry, groupKeysFromRelations, hashHex, canon,
 	mapItem, mapNote, type Match, userItemUri, type ZoteroData,
 } from './core';
+import { type FolderTree, fileInto, findFolderByName, folderTree, matchFolder, pathUnder, readPath, subtree } from './folders';
 import { dropIndex, getMeta, indexLookup, type ItemRow, itemRows, log, nowIso, parseJson, type PersonRow, putIndex, putItem, setMeta, updatePerson } from './db';
 
 export interface ZoteroEnv extends EventsEnv {
@@ -51,8 +52,13 @@ export interface ZoteroEnv extends EventsEnv {
 	ZOTERO_DRY_RUN?: string;
 	/** Most Zotero requests in one run (default 35 on the free plan, 500 with PAID_PLAN=true). */
 	ZOTERO_MAX_REQUESTS?: string;
-	/** A group collection key new copies are filed in (default: none, so they are Unfiled, tagged Closed Access). */
+	/**
+	 * A group collection key copies of papers sitting directly in AMYBO closed (no sub-folder) are filed in (default:
+	 * none, so they are Unfiled, tagged Closed Access). Papers in sub-folders go to the matching group folder.
+	 */
 	ZOTERO_GROUP_COLLECTION?: string;
+	/** The one group folder papers whose sub-folder has no match go into (made once if missing; found by name). */
+	ZOTERO_INCOMING_COLLECTION?: string;
 	PAID_PLAN?: string;
 }
 
@@ -70,6 +76,8 @@ export interface PersonReport {
 	notesCreated: number;
 	notesUpdated: number;
 	highlightNotes: number;
+	/** Folder paths under AMYBO closed with no full match in the group (papers filed in Incoming, or an ancestor). */
+	unmatched: string[];
 	left: number;
 	errors: string[];
 }
@@ -202,6 +210,7 @@ export async function runZoteroSync(env: ZoteroEnv, o: RunOptions = {}): Promise
 			if (client.spent) break;
 			report.people.push(await run.person(p));
 		}
+		await run.reportFolders(report.people);
 	} catch (e) {
 		if (e instanceof ZoteroPause) await setMeta(db, 'pause_until', String(e.untilMs));
 		else if (e instanceof GroupKeyError) {
@@ -222,8 +231,15 @@ export async function runZoteroSync(env: ZoteroEnv, o: RunOptions = {}): Promise
 	return report;
 }
 
+export const INCOMING_DEFAULT = 'Incoming closed access';
+/** zotero_meta folders_reported: { "<path>": { state: "unmatched" | "matched", at } }, so the admin is told once each. */
+type Reported = Record<string, { state: 'unmatched' | 'matched'; at: string }>;
+
 class Run {
 	groupVersion = 0;
+	/** The group's folders, read at most once a run, when needed. */
+	private gfolders: Promise<FolderTree> | null = null;
+	private incomingKey: Promise<string> | null = null;
 	readonly db: D1Database;
 	readonly G: string;
 	readonly look: ReturnType<typeof indexLookup>;
@@ -264,10 +280,115 @@ class Run {
 		}
 		this.groupVersion = r.version ?? since;
 		await setMeta(this.db, 'group_version', String(this.groupVersion));
+		await this.checkReportedFolders();
+	}
+
+	/** The AMYBO group's folders (collections). */
+	groupFolders(): Promise<FolderTree> {
+		this.gfolders ??= this.group(() => this.client.getAll<{ key: string; data: { name: string; parentCollection?: string | false } }>(`/groups/${this.G}/collections?format=json`, this.env.ZOTERO_GROUP_KEY!)).then((r) => folderTree(r?.items ?? []));
+		return this.gfolders;
+	}
+
+	/** The Incoming folder's key: found by name, else made once (the only group folder this code ever makes). */
+	incoming(): Promise<string> {
+		this.incomingKey ??= (async () => {
+			const name = this.env.ZOTERO_INCOMING_COLLECTION || INCOMING_DEFAULT;
+			for (let attempt = 0; ; attempt++) {
+				const tree = await this.groupFolders();
+				const found = findFolderByName(tree, name);
+				if (found) return found;
+				try {
+					const r = await this.group(() =>
+						this.client.request<{ successful?: Record<string, { key: string }>; success?: Record<string, string>; failed?: Record<string, { code: number; message: string }> }>('POST', `/groups/${this.G}/collections`, this.env.ZOTERO_GROUP_KEY!, {
+							body: [{ name, parentCollection: false }],
+							headers: { 'If-Unmodified-Since-Version': String(this.groupVersion), 'Zotero-Write-Token': writeToken() },
+						}),
+					);
+					const key = r.data?.successful?.['0']?.key ?? r.data?.success?.['0'];
+					if (!key) throw new Error(`Zotero did not make the "${name}" folder: ${JSON.stringify(r.data?.failed ?? {}).slice(0, 200)}`);
+					if (r.version) this.groupVersion = r.version;
+					await setMeta(this.db, 'group_version', String(this.groupVersion));
+					tree.set(key, { key, name, parent: null });
+					await log(this.db, null, 'incoming-folder', `made the group folder "${name}" (${key})`);
+					return key;
+				} catch (e) {
+					// The group changed meanwhile (someone may have just made it): read again, once.
+					if (e instanceof ZoteroHttpError && e.status === 412 && attempt === 0) {
+						this.gfolders = null;
+						await this.refreshIndex();
+						continue;
+					}
+					throw e;
+				}
+			}
+		})();
+		this.incomingKey.catch(() => (this.incomingKey = null));
+		return this.incomingKey;
+	}
+
+	/** Tell the admin, once each, about folder paths new to the report, with how many papers each has. */
+	async reportFolders(people: PersonReport[]) {
+		const paths = new Map<string, Set<string>>();
+		for (const p of people) for (const u of p.unmatched) paths.set(u, (paths.get(u) ?? new Set<string>()).add(p.name));
+		if (!paths.size) return;
+		const reported = parseJson<Reported>(await getMeta(this.db, 'folders_reported'), {});
+		const fresh = [...paths.keys()].filter((k) => reported[k]?.state !== 'unmatched');
+		if (!fresh.length) return;
+		const incoming = this.env.ZOTERO_INCOMING_COLLECTION || INCOMING_DEFAULT;
+		const lines: string[] = [];
+		for (const path of fresh) {
+			const n = await this.unmatchedCount(path);
+			lines.push(`"${path}" (${[...paths.get(path)!].join(', ')}): ${n} paper${n === 1 ? '' : 's'} so far.`);
+			reported[path] = { state: 'unmatched', at: nowIso() };
+			await log(this.db, null, 'folder-unmatched', `${path}: ${n}`);
+		}
+		await setMeta(this.db, 'folders_reported', JSON.stringify(reported));
+		await notifyAdmin(this.env, `Zotero sync: ${fresh.length} folder${fresh.length === 1 ? '' : 's'} with no match in the AMYBO group`, [
+			'Papers were synced from these folders under AMYBO closed, but the AMYBO group has no folder that matches:',
+			...lines,
+			`Their copies are in the group folder "${incoming}" (or, where part of the path matched, in that folder), for someone to sort. To have later papers go to the right place, make or rename a group folder with the same name (case, punctuation, "&" and a plural "s" do not matter). Papers already in "${incoming}" are not moved: move them by hand. No group folder is ever made automatically except "${incoming}".`,
+		]);
+	}
+
+	private async unmatchedCount(path: string): Promise<number> {
+		return (await this.db.prepare("SELECT COUNT(*) AS n FROM zotero_items WHERE unmatched IS NOT NULL AND instr(unmatched, ?) > 0 AND state = 'synced'").bind(JSON.stringify(path)).first<{ n: number }>())?.n ?? 0;
+	}
+
+	/** When the group has changed: a reported folder path that now has a full match is reported once more. */
+	private async checkReportedFolders() {
+		const reported = parseJson<Reported>(await getMeta(this.db, 'folders_reported'), {});
+		const open = Object.keys(reported).filter((k) => reported[k].state === 'unmatched');
+		if (!open.length) return;
+		this.gfolders = null;
+		const tree = await this.groupFolders();
+		const now = open.filter((path) => {
+			const parts = readPath(path);
+			return matchFolder(tree, parts)?.depth === parts.length;
+		});
+		if (!now.length) return;
+		const incoming = this.env.ZOTERO_INCOMING_COLLECTION || INCOMING_DEFAULT;
+		const lines: string[] = [];
+		for (const path of now) {
+			const n = await this.unmatchedCount(path);
+			lines.push(`"${path}" now matches a group folder. ${n} paper${n === 1 ? '' : 's'} from it ${n === 1 ? 'is' : 'are'} still in "${incoming}" (or the folder above): move ${n === 1 ? 'it' : 'them'} by hand.`);
+			reported[path] = { state: 'matched', at: nowIso() };
+			await log(this.db, null, 'folder-matched', `${path}: ${n} left in ${incoming}`);
+		}
+		await setMeta(this.db, 'folders_reported', JSON.stringify(reported));
+		await notifyAdmin(this.env, `Zotero sync: ${now.length} folder${now.length === 1 ? '' : 's'} now ${now.length === 1 ? 'has a match' : 'have matches'} in the AMYBO group`, [
+			...lines,
+			'Papers synced from now on go to the matching folder. Papers already synced are not moved.',
+		]);
+	}
+
+	/** The person's folders (all their collections). */
+	private async userFolders(userId: number, key: string): Promise<FolderTree> {
+		const r = await this.client.getAll<{ key: string; data: { name: string; parentCollection?: string | false } }>(`/users/${userId}/collections?format=json`, key);
+		return folderTree(r?.items ?? []);
 	}
 
 	async person(p: PersonRow): Promise<PersonReport> {
-		const rep: PersonReport = { userId: p.user_id, name: p.display_name || p.username || String(p.user_id), status: p.status, created: [], updated: [], unchanged: [], skipped: [], removed: [], notesCreated: 0, notesUpdated: 0, highlightNotes: 0, left: 0, errors: [] };
+		const rep: PersonReport = { userId: p.user_id, name: p.display_name || p.username || String(p.user_id), status: p.status, created: [], updated: [], unchanged: [], skipped: [], removed: [], notesCreated: 0, notesUpdated: 0, highlightNotes: 0, unmatched: [], left: 0, errors: [] };
 		const sched = schedule(this.env);
 		// When to check again: from the last change known (moved on below when Zotero reports one).
 		// Activity: the last change (or wake); before any, signing up counts, so nobody is dormant from the start.
@@ -309,6 +430,10 @@ class Run {
 			// The person's mapped papers are read from D1 only once Zotero has reported a change (or work is pending): a
 			// check that Zotero answers 304 reads no item rows at all.
 			let rows = new Map<string, ItemRow>();
+			// The person's folders: AMYBO closed and every folder under it, at any depth. Read only when needed.
+			let tree: FolderTree | null = null;
+			const folders = async () => (tree ??= await user(() => this.userFolders(p.user_id, key)));
+			const ctx = { ck: ck!, folders };
 
 			if (!pending.length) {
 				const since = p.lib_version || 0;
@@ -332,14 +457,28 @@ class Run {
 				lastChange = this.now();
 				await updatePerson(this.db, p.user_id, { last_change_at: lastChange });
 				rows = await itemRows(this.db, p.user_id);
-				const keysRes = await user(() => this.client.get<string>(`${U}/collections/${ck}/items/top?format=keys`, key));
-				const members = new Set(String(keysRes.data).split(/\s+/).filter(Boolean));
+				// Every folder under AMYBO closed: what changed in each (a paper moved between them has a new version, so it
+				// shows in the folder it moved to), and which papers each holds (a paper may sit in several).
+				const sub = [...subtree(await folders(), ck!)];
+				const changedItems = [...changed.items];
+				for (const c of sub) {
+					if (c === ck) continue;
+					const more = await user(() => this.client.getAll<ZObj>(`${U}/collections/${c}/items?since=${since}&format=json`, key));
+					changedItems.push(...(more?.items ?? []));
+				}
+				const members = new Set<string>();
+				let keysRes: { version: number | null } = { version: null };
+				for (const c of sub) {
+					const r = await user(() => this.client.get<string>(`${U}/collections/${c}/items/top?format=keys`, key));
+					if (c === ck) keysRes = r;
+					for (const k of String(r.data).split(/\s+/).filter(Boolean)) members.add(k);
+				}
 				const affected = new Set<string>();
 				for (const k of members) {
 					const r = rows.get(k);
 					if (!r || r.state === 'removed') affected.add(k);
 				}
-				for (const o of changed.items) {
+				for (const o of changedItems) {
 					const parent = typeof o.data.parentItem === 'string' ? o.data.parentItem : o.key;
 					if (members.has(parent)) affected.add(parent);
 				}
@@ -380,7 +519,7 @@ class Run {
 				for (const k of batch) {
 					const src = byKey.get(k);
 					try {
-						if (src && !src.data.deleted && !src.data.parentItem) await this.item(p, key, src, rows.get(k), rep, user);
+						if (src && !src.data.deleted && !src.data.parentItem) await this.item(p, key, src, rows.get(k), rep, user, ctx);
 					} catch (e) {
 						if (e instanceof RevokedError || e instanceof OutOfBudget || e instanceof ZoteroPause || e instanceof GroupKeyError) throw e;
 						const msg = `${k}: ${String((e as Error)?.message ?? e)}`;
@@ -425,8 +564,23 @@ class Run {
 	}
 
 	/** One paper: find or make its group copy, then its notes and its highlights note. */
-	private async item(p: PersonRow, key: string, src: ZObj, row: ItemRow | undefined, rep: PersonReport, user: <T>(fn: () => Promise<T>) => Promise<T>) {
+	private async item(p: PersonRow, key: string, src: ZObj, row: ItemRow | undefined, rep: PersonReport, user: <T>(fn: () => Promise<T>) => Promise<T>, ctx: { ck: string; folders: () => Promise<FolderTree> }) {
 		const U = `/users/${p.user_id}`;
+		// Its folders under AMYBO closed (several if it sits in several; AMYBO closed itself is the empty path).
+		const tree = await ctx.folders();
+		const sub = subtree(tree, ctx.ck);
+		const folderKeys = [...new Set((src.data.collections ?? []).filter((c) => sub.has(c)))].sort();
+		const paths = (folderKeys.length ? folderKeys : [ctx.ck]).map((c) => pathUnder(tree, ctx.ck, c) ?? []);
+		// Filed when the copy is made, and again only when the person has moved the paper (its folders changed): then the
+		// newly matching group folder is added. Nothing is ever taken out of a group folder.
+		const moved = (row?.folders ?? null) !== JSON.stringify(folderKeys);
+		let unmatched = row?.unmatched ?? null;
+		const file = async (allowIncoming: boolean) => {
+			const f = await fileInto({ paths, group: await this.groupFolders(), rootCollection: this.env.ZOTERO_GROUP_COLLECTION || null, incomingKey: allowIncoming ? () => this.incoming() : null });
+			unmatched = f.unmatched.length ? JSON.stringify(f.unmatched) : null;
+			for (const u of f.unmatched) if (!rep.unmatched.includes(u)) rep.unmatched.push(u);
+			return f.targets;
+		};
 		const title = titleOf(src.data);
 		const base: ItemRow = row ?? { user_id: p.user_id, source_key: src.key, group_key: null, state: 'synced', reason: null, title, notes: null, annot_note: null, children: null, pushed_tags: null, payload_hash: null, synced_at: null, removed_at: null };
 		if (src.data.itemType === 'attachment' || src.data.itemType === 'annotation') {
@@ -463,7 +617,8 @@ class Run {
 			}
 			try {
 				if (match.kind === 'none') {
-					const payload = mapItem(src, { userId: p.user_id, newCollection: this.env.ZOTERO_GROUP_COLLECTION || undefined });
+					const payload = mapItem(src, { userId: p.user_id });
+					payload.collections = await file(true);
 					groupKey = (await this.create([payload]))[0];
 					rep.created.push({ key: src.key, title, groupKey });
 					await log(this.db, p.user_id, 'created', `${src.key} -> ${groupKey} ${title}`);
@@ -471,6 +626,11 @@ class Run {
 					const entry = match.entry;
 					groupKey = entry.key;
 					const payload = mapItem(src, { userId: p.user_id, existing: entry.data, pushedTags: pushed });
+					if (moved) {
+						// Only ever added to. A copy someone has already filed (it is in a folder) does not go into Incoming too.
+						const have = entry.data.collections ?? [];
+						payload.collections = [...new Set([...have, ...(await file(have.length === 0))])];
+					}
 					if (differs(payload, entry.data)) {
 						await this.put(entry, payload);
 						rep.updated.push({ key: src.key, title, groupKey, how: match.kind });
@@ -489,7 +649,7 @@ class Run {
 		}
 		// Saved before the notes, so a run cut short part way never makes the paper twice.
 		const noteMap = parseJson<Record<string, string>>(row?.notes, {});
-		await putItem(this.db, { ...base, group_key: groupKey, state: 'synced', reason: null, title, children: JSON.stringify(childKeys), pushed_tags: JSON.stringify(srcTags), synced_at: nowIso(), removed_at: null, notes: JSON.stringify(noteMap) });
+		await putItem(this.db, { ...base, group_key: groupKey, state: 'synced', reason: null, title, children: JSON.stringify(childKeys), pushed_tags: JSON.stringify(srcTags), synced_at: nowIso(), removed_at: null, notes: JSON.stringify(noteMap), folders: JSON.stringify(folderKeys), unmatched });
 
 		// Child notes, matched the same three ways as papers.
 		const creates: { src: string; payload: ZoteroData }[] = [];
@@ -537,7 +697,7 @@ class Run {
 				rep.highlightNotes++;
 			}
 		}
-		await putItem(this.db, { ...base, group_key: groupKey, state: 'synced', reason: null, title, children: JSON.stringify(childKeys), pushed_tags: JSON.stringify(srcTags), synced_at: nowIso(), removed_at: null, notes: JSON.stringify(noteMap), annot_note: annotNote, payload_hash: await hashHex(canon(src.data)) });
+		await putItem(this.db, { ...base, group_key: groupKey, state: 'synced', reason: null, title, children: JSON.stringify(childKeys), pushed_tags: JSON.stringify(srcTags), synced_at: nowIso(), removed_at: null, notes: JSON.stringify(noteMap), annot_note: annotNote, payload_hash: await hashHex(canon(src.data)), folders: JSON.stringify(folderKeys), unmatched });
 	}
 
 	/** POST new objects to the group, only if the group has not changed since the index was read (else StaleIndex). */
