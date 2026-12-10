@@ -126,13 +126,13 @@ test('highlights and comments become one text note, in reading order, escaped; n
 		{ key: 'A2', data: { itemType: 'annotation', annotationType: 'highlight', annotationText: 'second <b>', annotationComment: 'why', annotationPageLabel: '9', annotationSortIndex: '00002' } },
 		{ key: 'A1', data: { itemType: 'annotation', annotationType: 'note', annotationComment: 'first', annotationPageLabel: '1', annotationSortIndex: '00001', tags: [{ tag: 'x' }] } },
 		{ key: 'A3', data: { itemType: 'annotation', annotationType: 'image', annotationPageLabel: '3', annotationSortIndex: '00003' } },
-	], 'Nelly');
+	], 'Alex');
 	assert.ok(html.indexOf('first') < html.indexOf('second'));
 	assert.match(html, /“second &lt;b&gt;” \(p\. 9\)/);
 	assert.match(html, /\[Picture \(p\. 3\)\]/);
 	assert.match(html, /Tags: x/);
-	assert.match(html, /Nelly's Zotero/);
-	assert.equal(core.annotationsNote([], 'Nelly'), null);
+	assert.match(html, /Alex's Zotero/);
+	assert.equal(core.annotationsNote([], 'Alex'), null);
 });
 
 // ---------- duplicate detection ----------
@@ -276,12 +276,12 @@ test('a manual drag later never duplicates: the copy this sync made carries the 
 
 test('linked from the group side (a drag from the group into My Library): updated, not duplicated', async () => {
 	const w = world();
-	// Nelly has a copy she dragged from the group: the link is on the group item.
-	w.z.user.put('NELLYCP1', { ...structuredClone(FX.group.find((o) => o.key === 'X7N8KFZP').data), collections: [CK], relations: {}, abstractNote: 'Her corrected abstract.' });
-	w.z.group.edit('X7N8KFZP', { relations: { 'owl:sameAs': core.userItemUri(U, 'NELLYCP1') } });
+	// A member has a copy they dragged from the group: the link is on the group item.
+	w.z.user.put('MEMBCP01', { ...structuredClone(FX.group.find((o) => o.key === 'X7N8KFZP').data), collections: [CK], relations: {}, abstractNote: 'Her corrected abstract.' });
+	w.z.group.edit('X7N8KFZP', { relations: { 'owl:sameAs': core.userItemUri(U, 'MEMBCP01') } });
 	await signUp(w);
 	const p = (await run(w)).people[0];
-	assert.ok(p.updated.some((x) => x.key === 'NELLYCP1' && x.groupKey === 'X7N8KFZP' && x.how === 'linked-from-group'));
+	assert.ok(p.updated.some((x) => x.key === 'MEMBCP01' && x.groupKey === 'X7N8KFZP' && x.how === 'linked-from-group'));
 	assert.equal(p.created.length, 0);
 	assert.equal(w.z.group.objects.get('X7N8KFZP').data.abstractNote, 'Her corrected abstract.');
 });
