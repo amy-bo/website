@@ -80,7 +80,7 @@ export async function groupInfo(client: ZoteroClient, id: string, userId: number
 	const name = String(g.name ?? `group ${id}`);
 	const problems: string[] = [];
 	if (g.owner !== userId) problems.push(`"${name}" is not your own group: someone else owns it. Make a private group of your own for your closed-access papers, and a key that reads only that group.`);
-	if (g.type !== 'Private' || g.libraryReading !== 'members') problems.push(`"${name}" is public: anyone can see its papers' details on zotero.org. In the group's settings on zotero.org, set Group Type to Private Membership, then press Check again.`);
+	if (g.type !== 'Private' || g.libraryReading !== 'members') problems.push(`"${name}" is public: anyone can see its papers' details on zotero.org. In the group's Library Settings on zotero.org, set Group Type to Private and Library Reading to Any group member, press Save Settings, then press Check again.`);
 	const others = otherMembers(g, amyboUid).filter((x) => x !== userId);
 	if (others.length) problems.push(`${others.length} other ${others.length === 1 ? 'person is' : 'people are'} in "${name}". Their papers would be shared as yours, so only you may be in it: remove them in the group's member settings, or make a new group with only you in it.`);
 	return { id: Number(id), name, problems };
