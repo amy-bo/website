@@ -34,7 +34,10 @@ export class FakeZotero {
 	 * keys: { [apiKey]: { userID, username, displayName, access } }; user: Library ('user'); group: Library ('group');
 	 * collections on the user library: [{ key, data: { name, parentCollection } }].
 	 */
-	constructor({ keys, user, group, collections = [], groupCollections = [] }) {
+	constructor({ keys, user, group, collections = [], groupCollections = [], libraries = [] }) {
+		/** More libraries (a person's own private group as a source), each with .collections and optional .meta. */
+		this.libraries = libraries;
+		for (const l of libraries) l.collections ??= new Map();
 		this.keys = keys;
 		this.user = user;
 		this.group = group;
@@ -50,7 +53,7 @@ export class FakeZotero {
 	lib(path) {
 		if (path.startsWith(this.user.prefix + '/') || path === this.user.prefix) return this.user;
 		if (path.startsWith(this.group.prefix + '/') || path === this.group.prefix) return this.group;
-		return null;
+		return this.libraries.find((l) => path.startsWith(l.prefix + '/') || path === l.prefix) ?? null;
 	}
 	inCollection(o, ck) { return (o.data.collections ?? []).includes(ck); }
 	/** Add a folder to a library, as Zotero does (the library version goes up). */
@@ -139,6 +142,9 @@ export class FakeZotero {
 			return t.split(/\s*\|\|\s*/).includes(o.data.itemType);
 		};
 
+		if (rest === '' && lib.type === 'group') return json({ id: lib.id, version: lib.version, data: { id: lib.id, name: `Group ${lib.id}`, type: 'Private', owner: 1, members: [], admins: [], ...(lib.meta ?? {}) } });
+		if (rest === '/items/top' && q.get('format') === 'keys') return new Response(live.filter((o) => !o.data.parentItem).map((o) => o.key).join('\n'), { status: 200, headers: { 'content-type': 'text/plain', 'last-modified-version': String(lib.version), ...extra } });
+		if (rest === '/items/top') return page(live.filter((o) => !o.data.parentItem && o.version > since).map((o) => lib.out(o)));
 		if (rest === '/collections') return page([...lib.collections.values()].map((c) => ({ key: c.key, version: lib.version, data: { key: c.key, ...c.data } })));
 		let m;
 		if ((m = /^\/collections\/([A-Z0-9]{8})\/items(\/top)?$/.exec(rest))) {

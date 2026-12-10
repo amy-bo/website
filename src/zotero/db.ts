@@ -1,4 +1,4 @@
-// Zotero sync: the D1 tables (eventsandeye/migrations/0018_zotero_sync.sql, 0019_zotero_adaptive.sql, 0021_zotero_folders.sql).
+// Zotero sync: the D1 tables (eventsandeye/migrations/0018_zotero_sync.sql, 0019_zotero_adaptive.sql, 0021_zotero_folders.sql, 0022_zotero_source.sql).
 import type { D1Database } from '@cloudflare/workers-types';
 import { type GroupEntry, type GroupLookup, groupEntry, type ZoteroData } from './core';
 
@@ -29,6 +29,8 @@ export interface PersonRow {
 	subtree?: string | null;
 	scan?: string | null;
 	failures?: string | null;
+	/** Migration 0022: "users/<id>" or "groups/<id>"; null = "users/<user_id>". */
+	source?: string | null;
 }
 export interface ItemRow {
 	user_id: number;

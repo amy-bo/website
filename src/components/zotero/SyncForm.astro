@@ -10,7 +10,7 @@ const { contactHref } = Astro.props;
 <div class="zs not-content" id="zs-box" data-contact={contactHref}>
 	<div class="panel" id="zs-wake" hidden tabindex="-1" role="status">
 		<p><strong>Opening Zotero…</strong></p>
-		<p>Papers you add to AMYBO closed in the next hour are shared within about 5 minutes.</p>
+		<p>Papers you add in the next hour are shared within about 5 minutes.</p>
 	</div>
 	<div class="panel" id="zs-remembered" hidden tabindex="-1">
 		<p><strong id="zs-remembered-title">Your papers are syncing.</strong></p>
@@ -23,7 +23,7 @@ const { contactHref } = Astro.props;
 		<div class="field">
 			<label for="zs-key">Your read-only Zotero key</label>
 			<input id="zs-key" name="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="40" required aria-describedby="zs-key-help" />
-			<p class="help" id="zs-key-help">24 letters and numbers, from <a href="https://www.zotero.org/settings/keys/new" target="_blank" rel="noopener">zotero.org/settings/keys/new</a>. <button type="button" class="link" id="zs-show" aria-pressed="false">Show key</button></p>
+			<p class="help" id="zs-key-help">24 letters and numbers, from <a href="https://www.zotero.org/settings/keys/new" target="_blank" rel="noopener">Zotero's new-key page</a>. A key for your personal library (way 2) can technically read all of it, even though we only read AMYBO closed. <button type="button" class="link" id="zs-show" aria-pressed="false">Show key</button></p>
 		</div>
 		<p class="row"><button type="submit" class="submit" id="zs-check" disabled>Check my key</button></p>
 		<div id="zs-result" role="status" aria-live="polite" tabindex="-1"></div>
@@ -35,8 +35,8 @@ const { contactHref } = Astro.props;
 		<ul class="what">
 			<li><strong>Goes to the group:</strong> each paper's details (title, authors, journal, year, abstract, DOI and the rest), its tags, your notes on it, and your PDF highlights and comments as one note. Each gets the tag <em>Closed Access</em>.</li>
 			<li><strong>Never goes:</strong> PDFs, snapshots or any other file. They stay in your library.</li>
-			<li><strong>From now on:</strong> add a paper to AMYBO closed and it appears in the group within about 5 minutes while you're adding papers, and otherwise within a few hours. Change your notes and the group copy follows. Take a paper out of AMYBO closed and its group copy stays, but stops updating.</li>
-			<li><strong>Folders:</strong> folders inside AMYBO closed are read too. Each paper goes into the AMYBO group's folder of the same name. If the group has none, it waits in an "Incoming closed access" folder for us to sort, and no new group folder is made.</li>
+			<li><strong>From now on:</strong> add a paper to your group (way 1) or AMYBO closed (way 2) and it appears in the group within about 5 minutes while you're adding papers, and otherwise within a few hours. Change your notes and the group copy follows. Take a paper out and its group copy stays, but stops updating.</li>
+			<li><strong>Folders:</strong> folders in your group, or inside AMYBO closed, are read too. Each paper goes into the AMYBO group's folder of the same name. If the group has none, it waits in an "Incoming closed access" folder for us to sort, and no new group folder is made.</li>
 		</ul>
 		<label class="choice"><input type="checkbox" id="zs-remember" /> <span>Keep the Stop and Zotero buttons on this browser (stored on this browser only, not your key).</span></label>
 		<p class="row"><button type="button" class="submit" id="zs-start">Start syncing</button></p>
@@ -44,7 +44,7 @@ const { contactHref } = Astro.props;
 	</div>
 
 	<div class="panel" id="zs-done" hidden tabindex="-1" role="status">
-		<p><strong>Done. Your AMYBO closed papers will sync automatically, starting within a few minutes.</strong> You don't need to come back here.</p>
+		<p><strong>Done. Your closed-access papers will sync automatically, starting within a few minutes.</strong> You don't need to come back here.</p>
 		<p id="zs-done-link"></p>
 		<p id="zs-done-wake"></p>
 		<p class="row"><a class="submit" id="zs-open-now" hidden></a></p>
@@ -72,7 +72,7 @@ const { contactHref } = Astro.props;
 	const preview = $('zs-preview');
 	check.disabled = false;
 	type Paper = { title: string; who: string; year: string; doi: string; status: string };
-	type Check = { ok: boolean; error?: string; user?: { id: number; name: string }; syncing?: boolean; access?: { ok: boolean; problems: string[]; extras: string[] }; collection?: null | { name: string; others: number; papers: Paper[]; total: number; truncated: boolean } };
+	type Check = { ok: boolean; error?: string; user?: { id: number; name: string }; syncing?: boolean; access?: { ok: boolean; problems: string[]; extras: string[] }; kind?: 'personal' | 'group' | null; group?: null | { id: number; name: string }; collection?: null | { name: string; others: number; papers: Paper[]; total: number; truncated: boolean } };
 
 	const post = async <T,>(path: string, body: unknown): Promise<T> => {
 		const res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -173,16 +173,20 @@ const { contactHref } = Astro.props;
 			const d = await post<Check>('/api/zotero/check', { key });
 			const a = d.access!;
 			if (!a.ok) {
-				result.innerHTML = `<p><strong>This key won't do yet, ${esc(d.user!.name)}.</strong></p>${list(a.problems)}<p>Easiest: make a new key at <a href="https://www.zotero.org/settings/keys/new" target="_blank" rel="noopener">zotero.org/settings/keys/new</a> with only <em>Allow library access</em> and <em>Allow notes access</em> ticked, then paste that one.</p>`;
+				result.innerHTML = `<p><strong>This key won't do yet, ${esc(d.user!.name)}.</strong></p>${list(a.problems)}<p>Easiest: make a new key at <a href="https://www.zotero.org/settings/keys/new" target="_blank" rel="noopener">Zotero's new-key page</a> with the ticks for way 1 or way 2 above, then paste that one.</p>`;
 				result.classList.add('error');
 				result.focus();
 				return;
 			}
 			const c = d.collection;
+			const where = d.kind === 'group' ? `your group "${c?.name ?? ''}"` : c?.name ?? '';
 			$('zs-preview-title').textContent = c
-				? `${d.user!.name}: ${c.total}${c.truncated ? '+' : ''} paper${c.total === 1 ? '' : 's'} in ${c.name}${d.syncing ? ' (already syncing: starting again just replaces the key)' : ''}`
+				? `${d.user!.name}: ${c.total}${c.truncated ? '+' : ''} paper${c.total === 1 ? '' : 's'} in ${where}${d.syncing ? ' (already syncing: starting again just replaces the key)' : ''}`
 				: `${d.user!.name}: your key is fine, but there is no AMYBO closed collection yet`;
-			const extras = a.extras.length ? `<p class="help">${a.extras.map(esc).join(' ')}</p>` : '';
+			const kindNote = d.kind === 'group'
+				? '<p class="help">Way 1: this key can read only this group. Everything in it is shared, details only.</p>'
+				: '<p class="help">Way 2: this key can read your whole personal library. The sync only reads AMYBO closed.</p>';
+			const extras = kindNote + (a.extras.length ? `<p class="help">${a.extras.map(esc).join(' ')}</p>` : '');
 			$('zs-preview-body').innerHTML = c
 				? `${extras}${c.others ? `<p class="help">You have ${c.others + 1} collections called AMYBO closed: the top-level one is used.</p>` : ''}<div class="scroll"><table><thead><tr><th scope="col">Paper</th><th scope="col">What happens</th></tr></thead><tbody>${c.papers.map((p) => `<tr><td>${esc(p.title)}${p.who || p.year ? `<br><span class="help">${esc([p.who, p.year].filter(Boolean).join(', '))}</span>` : ''}</td><td>${esc(p.status)}</td></tr>`).join('') || '<tr><td colspan="2">None yet. Papers you add later sync too.</td></tr>'}</tbody></table></div>`
 				: `${extras}<p>In Zotero, make a collection called <strong>AMYBO closed</strong> in My Library and put your closed-access AMYBO papers in it, with their PDFs as usual. You can start syncing now and add them after, or add them first and press Check again to see the list.</p>`;
@@ -204,10 +208,10 @@ const { contactHref } = Astro.props;
 		const btn = $<HTMLButtonElement>('zs-start');
 		btn.disabled = true;
 		try {
-			const r = await post<{ token: string; wake: string; collectionKey: string | null }>('/api/zotero/start', { key: keyInput.value.trim() });
-			const open = openZoteroLink(location.origin, r.wake, r.collectionKey);
+			const r = await post<{ token: string; wake: string; collectionKey: string | null; groupId: number | null; kind: string }>('/api/zotero/start', { key: keyInput.value.trim() });
+			const open = openZoteroLink(location.origin, r.wake, r.collectionKey, r.groupId);
 			if ($<HTMLInputElement>('zs-remember').checked) { try { localStorage.setItem(STORE, r.token); localStorage.setItem(WAKE_STORE, open); } catch {} }
-			$('zs-done-wake').innerHTML = '<strong>Bookmark the link below and use it to open Zotero when you add papers.</strong> It opens your AMYBO closed collection on zotero.org, and for the next hour new papers are shared within about 5 minutes. It can\'t stop or change anything.';
+			$('zs-done-wake').innerHTML = `<strong>Bookmark the link below and use it to open Zotero when you add papers.</strong> It opens ${r.groupId ? 'your group' : 'your AMYBO closed collection'} on zotero.org, and for the next hour new papers are shared within about 5 minutes. It can't stop or change anything.`;
 			const a = $<HTMLAnchorElement>('zs-open-now');
 			a.href = open;
 			a.textContent = OPEN_ZOTERO_LABEL;

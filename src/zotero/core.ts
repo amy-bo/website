@@ -43,6 +43,39 @@ export interface AccessCheck {
 /** Zotero keys are 24 letters and digits. */
 export const isKeyShape = (key: unknown): key is string => typeof key === 'string' && /^[A-Za-z0-9]{24}$/.test(key);
 
+export interface KeyKind extends AccessCheck {
+	/** "users/<id>": AMYBO closed in their personal library. "groups/<id>": a private group of their own, all of it. */
+	source: Source | null;
+	kind: 'personal' | 'group' | null;
+}
+
+/**
+ * Which of the two ways a key is meant for, and whether it will do (the organisers, 10 Dec 2026: "Let them use whichever they
+ * prefer"). A personal-library key cannot be limited to one collection: it can read the whole personal library. A group
+ * key with no personal access can read only that one group.
+ * - Personal: "Allow library access" and "Allow notes access", no write (checkAccess).
+ * - Group: no personal library access at all, Default Group Permissions None, and read-only on exactly one group that is
+ *   not the AMYBO group.
+ */
+export function classifyKey(info: KeyInfo, amyboGroupId: number | string): KeyKind {
+	const user = info.access?.user ?? {};
+	if (user.library || user.notes || user.write || user.files) {
+		const c = checkAccess(info);
+		return { ...c, kind: 'personal', source: `users/${info.userID}` };
+	}
+	const groups = info.access?.groups ?? {};
+	const problems: string[] = [];
+	const extras: string[] = [];
+	const ids = Object.keys(groups).filter((id) => id !== 'all' && groups[id]?.library);
+	if (groups.all?.library || groups.all?.write) problems.push('It can read all your groups: set Default Group Permissions to None, and give read-only access to your one private group under Specific Groups.');
+	if (Object.entries(groups).some(([, g]) => g.write)) problems.push('It can change a group: choose Read Only for your group. The sync only needs to read.');
+	if (!ids.length && !groups.all) problems.push('It cannot read anything: either tick "Allow library access" and "Allow notes access" under Personal Library, or give it read-only access to your one private group.');
+	else if (ids.length > 1) problems.push(`It can read ${ids.length} groups: give it read-only access to just your one private group for AMYBO papers.`);
+	else if (ids.length === 1 && ids[0] === String(amyboGroupId)) problems.push('That is the AMYBO group itself. Make a private group of your own for your closed-access papers, and a key that reads only that group.');
+	const ok = problems.length === 0 && ids.length === 1;
+	return { ok, problems, extras, kind: 'group', source: ids.length === 1 ? `groups/${ids[0]}` : null };
+}
+
 /** Read-only, own library and notes: what the sync needs, and no more than that may write anything. */
 export function checkAccess(info: KeyInfo): AccessCheck {
 	const user = info.access?.user ?? {};
@@ -62,6 +95,15 @@ export function checkAccess(info: KeyInfo): AccessCheck {
 // ---------- URIs and relations ----------
 
 export const userItemUri = (userId: number | string, key: string) => `http://zotero.org/users/${userId}/items/${key}`;
+/**
+ * Where a person's papers come from: "users/<id>" (their personal library, AMYBO closed in it) or "groups/<id>" (a private
+ * group of their own, all of it). A number is a personal library.
+ */
+export type Source = string;
+export const sourceOf = (s: Source | number): Source => (typeof s === 'number' ? `users/${s}` : s);
+export const isGroupSource = (s: Source | number) => sourceOf(s).startsWith('groups/');
+/** A source item's URI, as Zotero writes it in owl:sameAs: http://zotero.org/users/<id>/items/<key> or .../groups/<id>/... */
+export const sourceItemUri = (s: Source | number, key: string) => `http://zotero.org/${sourceOf(s)}/items/${key}`;
 export const groupItemUri = (groupId: number | string, key: string) => `http://zotero.org/groups/${groupId}/items/${key}`;
 
 export type Relations = Record<string, string | string[]>;
@@ -130,7 +172,7 @@ export type Match =
  * the source's own owl:sameAs (a drag from My Library, as for Martin's first 50); a group item's owl:sameAs pointing back
  * (made by this sync, or by a drag from the group); then the same DOI or title with no link (reported, never merged).
  */
-export async function findGroupCopy(src: { key: string; data: ZoteroData }, userId: number, groupId: number | string, look: GroupLookup, mappedKey?: string | null): Promise<Match> {
+export async function findGroupCopy(src: { key: string; data: ZoteroData }, source: Source | number, groupId: number | string, look: GroupLookup, mappedKey?: string | null): Promise<Match> {
 	const live = (e: GroupEntry | undefined): e is GroupEntry => !!e && !e.trashed && e.parent == null;
 	if (mappedKey) {
 		const e = await look.byKey(mappedKey);
@@ -141,7 +183,7 @@ export async function findGroupCopy(src: { key: string; data: ZoteroData }, user
 		const e = await look.byKey(k);
 		if (live(e)) return { kind: 'linked-from-source', entry: e };
 	}
-	const back = (await look.bySameAs(userItemUri(userId, src.key))).filter(live);
+	const back = (await look.bySameAs(sourceItemUri(source, src.key))).filter(live);
 	if (back.length) return { kind: 'linked-from-group', entry: back[0] };
 	const doi = normDoi(src.data.DOI) ?? normDoi(doiFromExtra(src.data.extra));
 	if (doi) {
@@ -217,6 +259,8 @@ export function mergeTags(groupTags: Tag[] | undefined, sourceTags: Tag[] | unde
 
 export interface MapOptions {
 	userId: number;
+	/** Where the paper comes from ("users/<id>" or "groups/<id>"); default the person's own library. */
+	source?: Source;
 	/** The group copy as it is now (update), or undefined (create). */
 	existing?: ZoteroData;
 	/** Source tags written last time (zotero_items.pushed_tags), or null. */
@@ -241,21 +285,21 @@ export function mapItem(src: { key: string; data: ZoteroData }, o: MapOptions): 
 		if (o.existing.dateAdded) out.dateAdded = o.existing.dateAdded;
 	} else {
 		out.collections = o.newCollection ? [o.newCollection] : [];
-		out.relations = withSameAs(undefined, userItemUri(o.userId, src.key));
+		out.relations = withSameAs(undefined, sourceItemUri(o.source ?? o.userId, src.key));
 		if (src.data.dateAdded) out.dateAdded = src.data.dateAdded;
 	}
 	return out;
 }
 
 /** A child note's group copy. Notes keep their own tags; no Closed Access tag (that is for papers). */
-export function mapNote(src: { key: string; data: ZoteroData }, parentGroupKey: string, o: { userId: number; existing?: ZoteroData }): ZoteroData {
+export function mapNote(src: { key: string; data: ZoteroData }, parentGroupKey: string, o: { userId: number; source?: Source; existing?: ZoteroData }): ZoteroData {
 	return {
 		itemType: 'note',
 		parentItem: parentGroupKey,
 		note: String(src.data.note ?? ''),
 		tags: mergeTags(o.existing?.tags, src.data.tags, null),
 		collections: [],
-		relations: o.existing ? o.existing.relations ?? {} : withSameAs(undefined, userItemUri(o.userId, src.key)),
+		relations: o.existing ? o.existing.relations ?? {} : withSameAs(undefined, sourceItemUri(o.source ?? o.userId, src.key)),
 	};
 }
 

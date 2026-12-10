@@ -18,7 +18,7 @@ import { type Env as EventsEnv, notifyEmail } from '../../eventsandeye/src/env';
 import { DryRunRefused, OutOfBudget, ZoteroClient, ZoteroHttpError, ZoteroPause, writeToken } from './api';
 import {
 	annotationsNote, type Annotation, COLLECTION_NAME, decryptKey, differs, findGroupCopy, type GroupEntry, groupKeysFromRelations, hashHex, canon,
-	mapItem, mapNote, type Match, userItemUri, type ZoteroData,
+	isGroupSource, mapItem, mapNote, type Match, sourceItemUri, type ZoteroData,
 } from './core';
 import { type FolderTree, fileInto, findFolderByName, folderTree, matchFolder, pathUnder, readPath, subtree } from './folders';
 import { dropIndex, getMeta, indexLookup, type ItemRow, itemRows, log, nowIso, parseJson, type PersonRow, putIndex, putItem, setMeta, updatePerson } from './db';
@@ -286,6 +286,8 @@ export async function runZoteroSync(env: ZoteroEnv, o: RunOptions = {}): Promise
 }
 
 export const INCOMING_DEFAULT = 'Incoming closed access';
+/** A group source's whole library, standing where AMYBO closed stands (not a Zotero key: those are 8 letters/digits). */
+export const LIBRARY_ROOT = '*';
 /** zotero_meta folders_reported: { "<path>": { state: "unmatched" | "matched", at } }, so the admin is told once each. */
 type Reported = Record<string, { state: 'unmatched' | 'matched'; at: string }>;
 
@@ -468,10 +470,18 @@ class Run {
 		]);
 	}
 
-	/** The person's folders (all their collections). */
-	private async userFolders(userId: number, key: string): Promise<FolderTree> {
-		const r = await this.client.getAll<{ key: string; data: { name: string; parentCollection?: string | false } }>(`/users/${userId}/collections?format=json`, key);
-		return folderTree(r?.items ?? []);
+	/**
+	 * The person's folders (all the source library's collections). For a group source the library itself is the root
+	 * (LIBRARY_ROOT), with the group's top-level folders under it, so it plays the part of AMYBO closed.
+	 */
+	private async userFolders(source: string, key: string): Promise<FolderTree> {
+		const r = await this.client.getAll<{ key: string; data: { name: string; parentCollection?: string | false } }>(`/${source}/collections?format=json`, key);
+		const tree = folderTree(r?.items ?? []);
+		if (isGroupSource(source)) {
+			for (const f of tree.values()) if (!f.parent) f.parent = LIBRARY_ROOT;
+			tree.set(LIBRARY_ROOT, { key: LIBRARY_ROOT, name: '', parent: null });
+		}
+		return tree;
 	}
 
 	async person(p: PersonRow): Promise<PersonReport> {
@@ -499,10 +509,13 @@ class Run {
 		};
 		let pending = parseJson<string[]>(p.pending, []);
 		let target = p.target_version;
+		// Where the papers come from: AMYBO closed in their personal library, or the whole of a private group of theirs.
+		const source = p.source || `users/${p.user_id}`;
+		const inGroup = isGroupSource(source);
 		try {
-			// The collection: found again if it was renamed, deleted or made after signing up.
-			let ck = p.collection_key;
-			if (!ck || p.status === 'no-collection') {
+			// The collection: found again if it was renamed, deleted or made after signing up. A group source is all of it.
+			let ck = inGroup ? LIBRARY_ROOT : p.collection_key;
+			if (!inGroup && (!ck || p.status === 'no-collection')) {
 				const found = await user(() => findCollections(this.client, p.user_id, key));
 				if (!found.length) {
 					rep.status = 'no-collection';
@@ -513,14 +526,14 @@ class Run {
 				await updatePerson(this.db, p.user_id, { status: 'active', collection_key: ck, last_error: null });
 				rep.status = 'active';
 			}
-			const U = `/users/${p.user_id}`;
+			const U = `/${source}`;
 			// The person's mapped papers are read from D1 only once Zotero has reported a change (or work is pending): a
 			// check that Zotero answers 304 reads no item rows at all.
 			let rows = new Map<string, ItemRow>();
 			// The person's folders: AMYBO closed and every folder under it, at any depth. Read only when needed.
 			let tree: FolderTree | null = null;
-			const folders = async () => (tree ??= await user(() => this.userFolders(p.user_id, key)));
-			const ctx = { ck: ck!, folders };
+			const folders = async () => (tree ??= await user(() => this.userFolders(source, key)));
+			const ctx = { ck: ck!, folders, source };
 
 			const failures = parseJson<Record<string, number>>(p.failures, {});
 			const saveFailures = () => updatePerson(this.db, p.user_id, { failures: Object.keys(failures).length ? JSON.stringify(failures) : null });
@@ -566,8 +579,9 @@ class Run {
 						// A full look (the first sync, or the first since folders were read): which papers each folder holds, one
 						// request a folder, saved as it goes so a run that runs out of requests carries on where it stopped.
 						scan ??= { target: null, done: [], members: [] };
-						for (const c of [...sub].filter((c) => !scan!.done.includes(c))) {
-							const r = await user(() => this.client.get<string>(`${U}/collections/${c}/items/top?format=keys`, key));
+						// A group source: every top-level item in it, one request.
+						for (const c of (inGroup ? [LIBRARY_ROOT] : [...sub]).filter((c) => !scan!.done.includes(c))) {
+							const r = await user(() => this.client.get<string>(c === LIBRARY_ROOT ? `${U}/items/top?format=keys` : `${U}/collections/${c}/items/top?format=keys`, key));
 							scan.target ??= r.version;
 							scan.members = [...new Set([...scan.members, ...String(r.data).split(/\s+/).filter(Boolean)])];
 							scan.done.push(c);
@@ -584,18 +598,18 @@ class Run {
 						// What it held last time (each paper's folders are saved), then what changed since.
 						for (const r of rows.values()) {
 							if (r.state === 'removed') continue;
-							if (parseJson<string[] | null>(r.folders, null)?.some((k) => sub.has(k)) ?? sub.has(ck!)) members.add(r.source_key);
+							if (inGroup || (parseJson<string[] | null>(r.folders, null)?.some((k) => sub.has(k)) ?? sub.has(ck!))) members.add(r.source_key);
 						}
 						// Papers that failed were in it then (they may have no row yet).
 						for (const k of Object.keys(failures)) members.add(k);
 						// A folder new under AMYBO closed (made, or moved in): its papers may not have changed, so list them.
-						for (const c of [...sub].filter((c) => !knownSub.includes(c))) {
+						for (const c of inGroup ? [] : [...sub].filter((c) => !knownSub.includes(c))) {
 							const r = await user(() => this.client.get<string>(`${U}/collections/${c}/items/top?format=keys`, key));
 							for (const k of String(r.data).split(/\s+/).filter(Boolean)) members.add(k);
 						}
 						for (const o of changes) {
 							if (typeof o.data.parentItem === 'string') continue;
-							if (!o.data.deleted && (o.data.collections ?? []).some((c) => sub.has(c))) members.add(o.key);
+							if (!o.data.deleted && (inGroup || (o.data.collections ?? []).some((c) => sub.has(c)))) members.add(o.key);
 							else members.delete(o.key);
 						}
 						for (const k of deletedKeys) members.delete(k);
@@ -726,8 +740,8 @@ class Run {
 		]);
 	}
 	/** One paper: find or make its group copy, then its notes and its highlights note. */
-	private async item(p: PersonRow, key: string, src: ZObj, row: ItemRow | undefined, rep: PersonReport, user: <T>(fn: () => Promise<T>) => Promise<T>, ctx: { ck: string; folders: () => Promise<FolderTree> }) {
-		const U = `/users/${p.user_id}`;
+	private async item(p: PersonRow, key: string, src: ZObj, row: ItemRow | undefined, rep: PersonReport, user: <T>(fn: () => Promise<T>) => Promise<T>, ctx: { ck: string; folders: () => Promise<FolderTree>; source: string }) {
+		const U = `/${ctx.source}`;
 		// Its folders under AMYBO closed (several if it sits in several; AMYBO closed itself is the empty path).
 		const tree = await ctx.folders();
 		const sub = subtree(tree, ctx.ck);
@@ -769,7 +783,7 @@ class Run {
 		let groupKey = '';
 		for (let attempt = 0; ; attempt++) {
 			if (this.wrote) await this.refreshIndex();
-			const match: Match = await findGroupCopy(src, p.user_id, this.G, this.look, row?.group_key);
+			const match: Match = await findGroupCopy(src, ctx.source, this.G, this.look, row?.group_key);
 			if (match.kind === 'group-deleted') {
 				await putItem(this.db, { ...base, state: 'group-deleted', reason: 'the group copy was deleted in the group: not made again', title, children: JSON.stringify(childKeys) });
 				rep.skipped.push({ key: src.key, title, reason: `group copy ${match.groupKey} was deleted in the group`, groupKey: match.groupKey });
@@ -784,7 +798,7 @@ class Run {
 			}
 			try {
 				if (match.kind === 'none') {
-					const payload = mapItem(src, { userId: p.user_id });
+					const payload = mapItem(src, { userId: p.user_id, source: ctx.source });
 					payload.collections = await file(true);
 					groupKey = (await this.create([payload]))[0];
 					rep.created.push({ key: src.key, title, groupKey });
@@ -831,15 +845,15 @@ class Run {
 				const e = await this.look.byKey(gk);
 				if (e && !e.trashed) { existing = e; break; }
 			}
-			if (!existing) existing = (await this.look.bySameAs(userItemUri(p.user_id, n.key))).find((e) => !e.trashed);
+			if (!existing) existing = (await this.look.bySameAs(sourceItemUri(ctx.source, n.key))).find((e) => !e.trashed);
 			if (existing) {
 				noteMap[n.key] = existing.key;
-				const payload = mapNote(n, existing.parent ?? groupKey, { userId: p.user_id, existing: existing.data });
+				const payload = mapNote(n, existing.parent ?? groupKey, { userId: p.user_id, source: ctx.source, existing: existing.data });
 				if (differs(payload, existing.data)) {
 					await this.put(existing, payload);
 					rep.notesUpdated++;
 				}
-			} else creates.push({ src: n.key, payload: mapNote(n, groupKey, { userId: p.user_id }) });
+			} else creates.push({ src: n.key, payload: mapNote(n, groupKey, { userId: p.user_id, source: ctx.source }) });
 		}
 		if (creates.length) {
 			const keys = await this.create(creates.map((c) => c.payload));

@@ -1194,3 +1194,159 @@ test('review 4: D1 queries a run are counted and capped; the work carries on nex
 	const r2 = await run(w2, { budget: 500 });
 	assert.ok(r2.d1 < 700, `D1 queries for a first sync of 17 papers: ${r2.d1}`);
 });
+
+// ---------- the other way to sign up: a private group of one's own (10 Dec 2026) ----------
+
+const OWN = 7000001; // the person's own private group (placeholder id)
+const GROUP_READ_KEY = 'Rgroup0readonly0key00001';
+
+test('key kinds: personal library or one private group; each refusal says what to change', () => {
+	const id = { userID: 5 };
+	const k = (access) => core.classifyKey({ ...id, access }, G);
+	// Personal: as before.
+	assert.deepEqual([k(READ_ONLY).ok, k(READ_ONLY).kind, k(READ_ONLY).source], [true, 'personal', 'users/5']);
+	assert.equal(k({ user: { library: true, notes: true, write: true } }).ok, false);
+	assert.match(k({ user: { library: true } }).problems.join(), /notes/);
+	// Group: read-only on exactly one group that is not AMYBO, nothing personal.
+	const one = k({ groups: { [OWN]: { library: true, write: false } } });
+	assert.deepEqual([one.ok, one.kind, one.source], [true, 'group', `groups/${OWN}`]);
+	const write = k({ groups: { [OWN]: { library: true, write: true } } });
+	assert.equal(write.ok, false);
+	assert.match(write.problems.join(), /Read Only/);
+	const two = k({ groups: { [OWN]: { library: true }, 7000002: { library: true } } });
+	assert.equal(two.ok, false);
+	assert.match(two.problems.join(), /2 groups/);
+	const all = k({ groups: { all: { library: true } } });
+	assert.equal(all.ok, false);
+	assert.match(all.problems.join(), /Default Group Permissions to None/);
+	const amybo = k({ groups: { [G]: { library: true } } });
+	assert.equal(amybo.ok, false);
+	assert.match(amybo.problems.join(), /the AMYBO group itself/);
+	const nothing = k({});
+	assert.equal(nothing.ok, false);
+	assert.match(nothing.problems.join(), /cannot read anything/);
+	// A key with personal access is a personal key, whatever groups it can also read (and they are mentioned).
+	const both = k({ user: { library: true, notes: true }, groups: { [OWN]: { library: true } } });
+	assert.deepEqual([both.ok, both.kind], [true, 'personal']);
+	assert.match(both.extras.join(), /also read your groups/);
+});
+
+test('relations: a group source is linked in the group-item form, and found again that way', async () => {
+	const src = { key: 'SRCKEY01', data: { itemType: 'journalArticle', title: 'A paper in a private group', tags: [], collections: [], relations: {} } };
+	const out = core.mapItem(src, { userId: 5, source: `groups/${OWN}` });
+	assert.deepEqual(core.relationList(out.relations), [`http://zotero.org/groups/${OWN}/items/SRCKEY01`]);
+	assert.equal(core.sourceItemUri(5, 'SRCKEY01'), 'http://zotero.org/users/5/items/SRCKEY01', 'a number is a personal library');
+	const note = core.mapNote({ key: 'NOTE0001', data: { itemType: 'note', note: '<p>n</p>', tags: [] } }, 'GRPKEY01', { userId: 5, source: `groups/${OWN}` });
+	assert.deepEqual(core.relationList(note.relations), [`http://zotero.org/groups/${OWN}/items/NOTE0001`]);
+	const copy = { key: 'GRPKEY01', version: 1, parent: null, itemType: 'journalArticle', doi: null, titleKey: null, sameAs: [`http://zotero.org/groups/${OWN}/items/SRCKEY01`], trashed: false, data: {} };
+	const look = { byKey: () => undefined, bySameAs: (u) => (copy.sameAs.includes(u) ? [copy] : []), byDoi: () => [], byTitle: () => [] };
+	assert.equal((await core.findGroupCopy(src, `groups/${OWN}`, G, look)).kind, 'linked-from-group');
+	assert.equal((await core.findGroupCopy(src, 5, G, look)).kind, 'none', 'the same key in a personal library is another item');
+	// A paper dragged from the AMYBO group into the person's group carries the AMYBO copy's URI: linked from the source.
+	const dragged = { ...src, data: { ...src.data, relations: { 'owl:sameAs': `http://zotero.org/groups/${G}/items/GRPKEY01` } } };
+	const look2 = { ...look, byKey: (k) => (k === 'GRPKEY01' ? copy : undefined), bySameAs: () => [] };
+	assert.equal((await core.findGroupCopy(dragged, `groups/${OWN}`, G, look2)).kind, 'linked-from-source');
+});
+
+/** A world where the person shares from a private group of their own: two folders (one matching), papers in each. */
+function groupWorld(meta = {}) {
+	const own = new Library('group', OWN, [], 10);
+	own.meta = { owner: U, ...meta };
+	const z = new FakeZotero({
+		keys: {
+			[GROUP_READ_KEY]: { userID: U, username: 'example', displayName: 'Example Member', access: { groups: { [OWN]: { library: true, write: false } } } },
+			[GROUP_KEY]: { userID: 2, username: 'admin', access: { user: { library: true }, groups: { [G]: { library: true, write: true } } } },
+		},
+		user: new Library('user', U, [], 1),
+		group: new Library('group', G, FX.group, FX.groupVersion),
+		collections: [],
+		libraries: [own],
+	});
+	z.addCollection(own, 'OFERM001', 'Fermentation');
+	z.addCollection(own, 'OYEAST01', 'Yeasts', 'OFERM001');
+	z.addCollection(own, 'OZZTEST1', 'zz sync test');
+	z.addCollection(z.group, 'GFERM001', 'Fermentation');
+	z.addCollection(z.group, 'GYEAST01', 'Yeast', 'GFERM001');
+	const w0 = world();
+	return { ...w0, z, own };
+}
+const ownPaper = (w, key, collections, extra = {}) => w.own.put(key, { itemType: 'journalArticle', title: `Group paper ${key}`, DOI: `10.9999/${key.toLowerCase()}`, date: '2026', creators: [], tags: [], collections, relations: {}, ...extra });
+const groupCopyOf = (w, key) => w.z.group.objects.get(w.DB.raw.prepare('SELECT group_key FROM zotero_items WHERE source_key = ?').get(key).group_key);
+
+test('group sign-up: check names the group and lists all its papers; start stores the source; public or shared groups are warned about', async () => {
+	const w = groupWorld();
+	ownPaper(w, 'OPAPER01', []);
+	ownPaper(w, 'OPAPER02', ['OYEAST01']);
+	const c = await call(w, server.postCheck, { key: GROUP_READ_KEY });
+	assert.equal(c.status, 200);
+	assert.equal(c.body.kind, 'group');
+	assert.equal(c.body.group.id, OWN);
+	assert.equal(c.body.collection.total, 2, 'the whole group, folders included');
+	assert.deepEqual(c.body.access.extras, [], 'private and only theirs: nothing to warn about');
+	const s = await call(w, server.postStart, { key: GROUP_READ_KEY });
+	assert.equal(s.body.ok, true);
+	assert.equal(s.body.groupId, OWN);
+	assert.equal(s.body.collectionKey, null);
+	assert.equal(person(w).source, `groups/${OWN}`);
+	assert.equal(person(w).status, 'active');
+	assert.equal(wl.readOpenZoteroFragment(new URL(wl.openZoteroLink('https://amybo.org', s.body.wake, null, s.body.groupId)).hash).to, `https://www.zotero.org/groups/${OWN}/group/library`);
+	const pub = groupWorld({ type: 'PublicOpen', owner: U, members: [U, 99, 100] });
+	const c2 = await call(pub, server.postCheck, { key: GROUP_READ_KEY });
+	assert.equal(c2.body.access.ok, true, 'warned, not refused');
+	assert.match(c2.body.access.extras.join(' '), /is public/);
+	assert.match(c2.body.access.extras.join(' '), /2 other people are in/);
+});
+
+test('group source: every paper synced, folders matched (Incoming for no match), linked back in the group-item form; a 304 costs one request', async () => {
+	const w = groupWorld();
+	ownPaper(w, 'OPAPER01', []);
+	ownPaper(w, 'OPAPER02', ['OYEAST01']);
+	ownPaper(w, 'OPAPER03', ['OZZTEST1']);
+	w.own.put('ONOTE001', { itemType: 'note', parentItem: 'OPAPER02', note: '<p>Group notes.</p>', tags: [], collections: [], relations: {} });
+	w.own.put('OPDF0001', { itemType: 'attachment', parentItem: 'OPAPER02', linkMode: 'imported_file', title: 'PDF', contentType: 'application/pdf', filename: 'p.pdf', tags: [], relations: {} });
+	await call(w, server.postStart, { key: GROUP_READ_KEY });
+	const r = (await run(w)).people[0];
+	assert.deepEqual(r.created.map((c) => c.key).sort(), ['OPAPER01', 'OPAPER02', 'OPAPER03']);
+	assert.deepEqual(groupCopyOf(w, 'OPAPER01').data.collections, [], 'top level of the group: unfiled, as AMYBO closed itself');
+	assert.deepEqual(groupCopyOf(w, 'OPAPER02').data.collections, ['GYEAST01'], 'Fermentation › Yeasts = Fermentation › Yeast');
+	const incoming = [...w.z.group.collections.values()].find((c) => c.data.name === 'Incoming closed access');
+	assert.deepEqual(groupCopyOf(w, 'OPAPER03').data.collections, [incoming.key]);
+	assert.deepEqual(r.unmatched, ['zz sync test']);
+	assert.deepEqual(core.relationList(groupCopyOf(w, 'OPAPER02').data.relations), [`http://zotero.org/groups/${OWN}/items/OPAPER02`]);
+	assert.ok(groupCopyOf(w, 'OPAPER02').data.tags.some((t) => t.tag === 'Closed Access'));
+	const notes = [...w.z.group.objects.values()].filter((o) => o.data.parentItem === groupCopyOf(w, 'OPAPER02').key);
+	assert.equal(notes.length, 1, 'the note, never the PDF');
+	assert.deepEqual(core.relationList(notes[0].data.relations), [`http://zotero.org/groups/${OWN}/items/ONOTE001`]);
+	assert.ok(!w.z.calls.some((c) => c.path.startsWith(`/users/${U}/`)), 'the personal library is never asked for');
+	// Nothing changed: one request for the person.
+	w.z.calls.length = 0;
+	due(w);
+	const quiet = await run(w);
+	assert.equal(w.z.calls.filter((c) => c.path.startsWith(`/groups/${OWN}/`)).length, 1);
+	assert.equal(quiet.people[0].created.length + quiet.people[0].updated.length, 0);
+	// A paper moved into Fermentation: that folder added; a paper deleted from the group: removed, its copy kept.
+	w.own.edit('OPAPER01', { collections: ['OFERM001'] });
+	w.own.remove('OPAPER03');
+	due(w);
+	const r3 = (await run(w)).people[0];
+	assert.deepEqual(groupCopyOf(w, 'OPAPER01').data.collections, ['GFERM001']);
+	assert.ok(r3.removed.some((x) => x.key === 'OPAPER03'));
+	assert.ok(groupCopyOf(w, 'OPAPER03'), 'its group copy stays');
+});
+
+test('switching kinds: one sign-up per person; the old source\'s papers keep their copies, no longer updated', async () => {
+	const w = groupWorld();
+	w.z.keys[USER_KEY] = { userID: U, username: 'example', displayName: 'Example Member', access: READ_ONLY };
+	w.z.user = new Library('user', U, FX.user, FX.userVersion);
+	w.z.user.collections = new Map([[FX.collection.key, FX.collection]]);
+	await call(w, server.postStart, { key: USER_KEY });
+	await run(w);
+	const before = w.DB.raw.prepare("SELECT COUNT(*) AS n FROM zotero_items WHERE state = 'synced'").get().n;
+	assert.ok(before > 0);
+	ownPaper(w, 'OPAPER09', []);
+	await call(w, server.postStart, { key: GROUP_READ_KEY });
+	assert.equal(person(w).source, `groups/${OWN}`);
+	assert.equal(w.DB.raw.prepare("SELECT COUNT(*) AS n FROM zotero_items WHERE state = 'removed'").get().n, before);
+	const r = (await run(w)).people[0];
+	assert.deepEqual(r.created.map((c) => c.key), ['OPAPER09']);
+});

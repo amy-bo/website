@@ -135,6 +135,14 @@ every paper in their My Library collection **AMYBO closed** into the AMYBO group
 (`ZOTERO_GROUP_ID`, 6719845), within about 5 minutes while they are adding papers, within the hour otherwise (6 hours after a
 quiet week), until they press Stop on that page or delete the key at zotero.org.
 
+- **Two ways to sign up** (`classifyKey` in `src/zotero/core.ts`, migration `0022`, `zotero_people.source`): a
+  personal-library key (AMYBO closed in My Library; Zotero cannot limit such a key to one collection, so it can read the
+  whole personal library, and the page says so), or the recommended way, a key with no personal access and read-only
+  access to exactly one group of the person's own (not the AMYBO group). Write access, "all groups" and several groups
+  are refused; a public group or one with other members is warned about. A group source is all of that group: its
+  top-level items stand for AMYBO closed's own, its folders for the sub-folders. Copies link back with
+  `owl:sameAs http://zotero.org/groups/<id>/items/<key>`. One sign-up per Zotero user: signing up with the other kind
+  replaces the first (the old source's papers keep their group copies, no longer updated).
 - **Folders:** papers in AMYBO closed and in every folder inside it, at any depth (`src/zotero/folders.ts`). A paper's
   path under AMYBO closed (e.g. Fermentation › Yeast) is matched to the group's folders: names compared ignoring case,
   accents, surrounding spaces and punctuation, with "&" as "and" and a trailing plural "s" dropped; first the whole path
