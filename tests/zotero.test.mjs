@@ -1251,7 +1251,7 @@ test('relations: a group source is linked in the group-item form, and found agai
 /** A world where the person shares from a private group of their own: two folders (one matching), papers in each. */
 function groupWorld(meta = {}) {
 	const own = new Library('group', OWN, [], 10);
-	own.meta = { owner: U, ...meta };
+	own.meta = { owner: U, type: 'Private', libraryReading: 'members', ...meta };
 	const z = new FakeZotero({
 		keys: {
 			[GROUP_READ_KEY]: { userID: U, username: 'example', displayName: 'Example Member', access: { groups: { [OWN]: { library: true, write: false } } } },
@@ -1273,7 +1273,7 @@ function groupWorld(meta = {}) {
 const ownPaper = (w, key, collections, extra = {}) => w.own.put(key, { itemType: 'journalArticle', title: `Group paper ${key}`, DOI: `10.9999/${key.toLowerCase()}`, date: '2026', creators: [], tags: [], collections, relations: {}, ...extra });
 const groupCopyOf = (w, key) => w.z.group.objects.get(w.DB.raw.prepare('SELECT group_key FROM zotero_items WHERE source_key = ?').get(key).group_key);
 
-test('group sign-up: check names the group and lists all its papers; start stores the source; public or shared groups are warned about', async () => {
+test('group sign-up: check names the group and lists all its papers; start stores the source', async () => {
 	const w = groupWorld();
 	ownPaper(w, 'OPAPER01', []);
 	ownPaper(w, 'OPAPER02', ['OYEAST01']);
@@ -1290,11 +1290,42 @@ test('group sign-up: check names the group and lists all its papers; start store
 	assert.equal(person(w).source, `groups/${OWN}`);
 	assert.equal(person(w).status, 'active');
 	assert.equal(wl.readOpenZoteroFragment(new URL(wl.openZoteroLink('https://amybo.org', s.body.wake, null, s.body.groupId)).hash).to, `https://www.zotero.org/groups/${OWN}/group/library`);
-	const pub = groupWorld({ type: 'PublicOpen', owner: U, members: [U, 99, 100] });
-	const c2 = await call(pub, server.postCheck, { key: GROUP_READ_KEY });
-	assert.equal(c2.body.access.ok, true, 'warned, not refused');
-	assert.match(c2.body.access.extras.join(' '), /is public/);
-	assert.match(c2.body.access.extras.join(' '), /2 other people are in/);
+});
+
+test('group key: only the key owner\'s own private, members-only group with nobody else in it; refused at Check and at Start', async () => {
+	const refused = async (meta, re, w = groupWorld(meta)) => {
+		const c = await call(w, server.postCheck, { key: GROUP_READ_KEY });
+		assert.equal(c.body.access.ok, false, `refused at Check: ${JSON.stringify(meta)}`);
+		assert.match(c.body.access.problems.join(' '), re);
+		assert.equal(c.body.collection, null, 'no preview of a refused group');
+		const s = await call(w, server.postStart, { key: GROUP_READ_KEY });
+		assert.equal(s.status, 400, `refused at Start too: ${JSON.stringify(meta)}`);
+		assert.match(s.body.error, re);
+		assert.equal(person(w), undefined, 'nothing stored');
+	};
+	await refused({ type: 'PublicOpen', libraryReading: 'all' }, /is public/);
+	await refused({ type: 'PublicClosed', libraryReading: 'members' }, /is public/);
+	await refused({ type: 'Private', libraryReading: 'all' }, /is public/);
+	await refused({ owner: 99 }, /not your own group/);
+	await refused({ members: [U, 99, 100] }, /2 other people are in/);
+	await refused({ admins: [99] }, /1 other person is in/);
+	// The AMYBO account in it is fine, but only once it is known to be the AMYBO account (the cron's look records it).
+	await refused({ members: [AMYBO_UID] }, /1 other person is in/);
+	const w = groupWorld({ members: [AMYBO_UID] });
+	w.DB.raw.prepare("INSERT INTO zotero_meta (name, value) VALUES ('amybo_uid', ?)").run(String(AMYBO_UID));
+	assert.equal((await call(w, server.postCheck, { key: GROUP_READ_KEY })).body.access.ok, true);
+	// Fails closed: the group's settings cannot be read.
+	const down = groupWorld();
+	const f = down.z.fetch;
+	down.z.fetch = (url, init) => (String(url).endsWith(`/groups/${OWN}`) ? Promise.resolve(new Response('busy', { status: 503 })) : f(url, init));
+	await refused({}, /cannot check that it is private/, down);
+});
+
+test('group key: Default Group Permissions with no library access gets its own message', () => {
+	const k = core.classifyKey({ userID: 5, access: { groups: { all: { library: false, write: false } } } }, G);
+	assert.equal(k.ok, false);
+	assert.match(k.problems.join(), /cannot read any group: Default Group Permissions gives no library access/);
+	assert.ok(!/cannot read anything/.test(k.problems.join()));
 });
 
 test('group source: every paper synced, folders matched (Incoming for no match), linked back in the group-item form; a 304 costs one request', async () => {
@@ -1367,6 +1398,7 @@ function noKeyWorld(groups) {
 		lib.collections ??= new Map();
 	}
 	w.env.ZOTERO_DISCOVER = 'true';
+	w.env.ZOTERO_AMYBO_ACCOUNT = 'amybo';
 	return w;
 }
 const rediscover = (w) => w.DB.raw.exec("DELETE FROM zotero_meta WHERE name = 'discovered_at'");
@@ -1380,6 +1412,11 @@ test('safety gate: only a private group whose files are off', () => {
 	assert.match(groupGate({ type: 'PublicOpen', libraryReading: 'all', fileEditing: 'members' }), /is public .* and allows files/);
 	assert.match(groupGate({ type: 'Private', libraryReading: 'all', fileEditing: 'none' }), /is public/);
 	assert.match(groupGate({}), /is public .* and allows files/, 'nothing known: refused');
+	const ok = { type: 'Private', libraryReading: 'members', fileEditing: 'none', owner: 50 };
+	assert.equal(groupGate({ ...ok, members: [AMYBO_UID], admins: [50] }, AMYBO_UID), null, 'the owner and the AMYBO account only');
+	assert.match(groupGate({ ...ok, members: [AMYBO_UID, 51] }, AMYBO_UID), /has other members in it/);
+	assert.match(groupGate({ ...ok, admins: [51] }, AMYBO_UID), /has other members in it/);
+	assert.match(groupGate({ ...ok, members: [AMYBO_UID] }), /has other members in it/, 'the AMYBO account not known: refused');
 });
 
 test('no key: a group the AMYBO account is added to is found within the hour and synced, folders and all; the owner is the person', async () => {
@@ -1433,26 +1470,178 @@ test('no key: groups that allow files or are public are not synced; the admin is
 	assert.equal(outbox(w).filter((m) => /groups shared/.test(m.subject)).length, 3);
 });
 
+const knowAmybo = (w) => w.DB.raw.prepare("INSERT OR REPLACE INTO zotero_meta (name, value) VALUES ('amybo_uid', ?)").run(String(AMYBO_UID));
+
 test('no key: a group its owner also shares with a key is synced once, by the key', async () => {
-	const w = noKeyWorld([[OWN, {}]]);
+	// The owner's own group, the AMYBO account in it, and a key of theirs too.
+	const w = noKeyWorld([[OWN, { owner: U }]]);
 	ownPaper(w, 'OPAPER01', []);
-	await call(w, server.postStart, { key: GROUP_READ_KEY });
+	knowAmybo(w);
+	assert.equal((await call(w, server.postStart, { key: GROUP_READ_KEY })).body.ok, true);
 	const r = await run(w);
 	assert.deepEqual(r.discovered.syncing, [], 'covered by the key');
 	assert.equal(personRow(w, -OWN), undefined, 'no second person for it');
 	assert.equal(r.people.length, 1);
 	assert.equal(r.people[0].userId, U);
 	// The other order: shared the no-key way first, then a key: the key takes over; still one copy.
-	const w2 = noKeyWorld([[OWN, {}]]);
+	const w2 = noKeyWorld([[OWN, { owner: U }]]);
 	ownPaper(w2, 'OPAPER01', []);
 	await run(w2);
 	assert.equal(personRow(w2, -OWN).status, 'active');
-	await call(w2, server.postStart, { key: GROUP_READ_KEY });
+	assert.equal((await call(w2, server.postStart, { key: GROUP_READ_KEY })).body.ok, true, 'the AMYBO account, recorded by the look, may be in the group');
 	assert.equal(personRow(w2, -OWN).status, 'covered');
 	due(w2);
 	const r2 = await run(w2);
 	assert.equal(r2.people.length, 1);
 	assert.equal(groupTops(w2).filter((o) => o.data.title === 'Group paper OPAPER01').length, 1, 'linked, not copied again');
+});
+
+test('no key: Stop (or a revoked key) on the owner\'s keyed sign-up stops the no-key row too, and the hourly look does not restart it', async () => {
+	const w = noKeyWorld([[OWN, { owner: U }]]);
+	ownPaper(w, 'OPAPER01', []);
+	await run(w);
+	const s = await call(w, server.postStart, { key: GROUP_READ_KEY });
+	assert.equal(personRow(w, -OWN).status, 'covered');
+	await call(w, server.postStop, { token: s.body.token });
+	assert.equal(personRow(w, -OWN).status, 'stopped');
+	ownPaper(w, 'OPAPER02', []);
+	rediscover(w);
+	due(w);
+	w.z.calls.length = 0;
+	const r = await run(w);
+	assert.deepEqual(r.discovered.added, [], 'not started again');
+	assert.equal(personRow(w, -OWN).status, 'stopped');
+	assert.ok(!r.people.length, 'nobody synced');
+	assert.ok(!w.z.calls.some((c) => c.path.startsWith(`/groups/${OWN}/items`)), 'the group is not read');
+	// Taken out and added back: starts again.
+	w.own.meta.members = [];
+	rediscover(w);
+	assert.deepEqual((await run(w)).discovered.left, [OWN]);
+	assert.equal(personRow(w, -OWN).status, 'left');
+	w.own.meta.members = [AMYBO_UID];
+	rediscover(w);
+	const back = await run(w);
+	assert.deepEqual(back.discovered.added, [OWN]);
+	assert.ok(back.people.find((p) => p.userId === -OWN).created.some((c) => c.key === 'OPAPER02'));
+	// The owner signs up again with a key: covered (synced by the key); then the key is revoked: stopped again.
+	await call(w, server.postStart, { key: GROUP_READ_KEY });
+	assert.equal(personRow(w, -OWN).status, 'covered');
+	w.z.revoked.add(GROUP_READ_KEY);
+	due(w);
+	assert.equal((await run(w)).people.find((p) => p.userId === U).status, 'revoked');
+	assert.equal(personRow(w, -OWN).status, 'stopped');
+	rediscover(w);
+	await run(w);
+	assert.equal(personRow(w, -OWN).status, 'stopped', 'still stopped after the next look');
+});
+
+test('no key: an admin "blocked" group is never started again, whatever happens to it', async () => {
+	const w = noKeyWorld([[OWN, {}]]);
+	ownPaper(w, 'OPAPER01', []);
+	await run(w);
+	w.DB.raw.prepare("UPDATE zotero_people SET status = 'blocked' WHERE user_id = ?").run(-OWN);
+	for (const members of [[AMYBO_UID], [], [AMYBO_UID]]) {
+		w.own.meta.members = members;
+		rediscover(w);
+		due(w);
+		const r = await run(w);
+		assert.equal(personRow(w, -OWN).status, 'blocked', `members ${JSON.stringify(members)}`);
+		assert.deepEqual([r.discovered.added, r.discovered.left], [[], []]);
+		assert.ok(!r.people.length);
+	}
+	// Nor does the owner's key sign-up for the same group mark it covered.
+	w.own.meta.owner = U;
+	knowAmybo(w);
+	assert.equal((await call(w, server.postStart, { key: GROUP_READ_KEY })).body.ok, true);
+	rediscover(w);
+	await run(w);
+	assert.equal(personRow(w, -OWN).status, 'blocked');
+});
+
+test('no key: a group with anyone else in it is refused (admin told once); the AMYBO account itself is fine', async () => {
+	const w = noKeyWorld([[7000031, { members: [AMYBO_UID, 8000002] }], [7000032, { members: [AMYBO_UID], admins: [OWNER] }]]);
+	const r = await run(w);
+	assert.deepEqual(r.discovered.refused.map((g) => [g.id, g.why]), [[7000031, 'has other members in it (only the owner and the AMYBO account may be in it)']]);
+	assert.deepEqual(r.discovered.added, [7000032]);
+	assert.match(outbox(w).find((m) => /groups shared/.test(m.subject)).text_body, /group 7000031.*has other members in it/);
+});
+
+test('no key: the gate is checked again before each sync, once a run, from the look\'s own list when it has just run', async () => {
+	const w = noKeyWorld([[OWN, {}]]);
+	ownPaper(w, 'OPAPER01', []);
+	await run(w);
+	assert.ok(!w.z.calls.some((c) => c.path === `/groups/${OWN}`), 'the look\'s list was used: no extra request');
+	// Between looks: the owner adds someone and switches files on.
+	w.own.meta.members = [AMYBO_UID, 8000002];
+	ownPaper(w, 'OPAPER02', []);
+	w.z.calls.length = 0;
+	due(w);
+	const r = await run(w);
+	assert.equal(w.z.calls.filter((c) => c.path === `/groups/${OWN}`).length, 1, 'one read of the group');
+	assert.equal(r.people[0].status, 'refused');
+	assert.equal(personRow(w, -OWN).status, 'refused');
+	assert.ok(!w.z.calls.some((c) => c.path.startsWith(`/groups/${OWN}/items`)), 'nothing read from it');
+	assert.ok(!groupTops(w).some((o) => o.data.title === 'Group paper OPAPER02'));
+	const told = () => outbox(w).filter((m) => /No longer synced: .*group 7000001.*has other members/.test(m.text_body)).length;
+	assert.equal(told(), 1);
+	// The next look agrees, and does not tell the admin again; fixed, it starts again.
+	rediscover(w);
+	await run(w);
+	assert.equal(told(), 1, 'told once');
+	assert.equal(outbox(w).filter((m) => /has other members/.test(m.text_body)).length, 1);
+	w.own.meta.members = [AMYBO_UID];
+	rediscover(w);
+	const r3 = await run(w);
+	assert.deepEqual(r3.discovered.added, [OWN]);
+	assert.ok(r3.people.find((p) => p.userId === -OWN).created.some((c) => c.key === 'OPAPER02'));
+});
+
+test('no key: a 403 while reading a paper\'s notes means the account was taken out: left at once, not a paper failure', async () => {
+	const w = noKeyWorld([[OWN, {}]]);
+	ownPaper(w, 'OPAPER01', []);
+	await run(w);
+	w.own.put('OPAPER02', { itemType: 'journalArticle', title: 'Group paper OPAPER02', DOI: '10.9999/opaper02', date: '2026', creators: [], tags: [], collections: [], relations: {} });
+	w.own.put('ONOTE002', { itemType: 'note', parentItem: 'OPAPER02', note: '<p>n</p>', tags: [], collections: [], relations: {} });
+	const f = w.z.fetch;
+	w.z.fetch = (url, init) => (String(url).includes('/children') ? Promise.resolve(new Response('Forbidden', { status: 403 })) : f(url, init));
+	due(w);
+	const r = (await run(w)).people[0];
+	assert.equal(r.status, 'left');
+	assert.deepEqual(r.errors, []);
+	const row = personRow(w, -OWN);
+	assert.equal(row.status, 'left');
+	assert.equal(row.failures ?? null, null, 'no try counted against the paper');
+});
+
+test('no key: off unless ZOTERO_AMYBO_ACCOUNT names the group key\'s account', async () => {
+	// Not set: never looked for, and a group found earlier is not synced.
+	const w = noKeyWorld([[OWN, {}]]);
+	ownPaper(w, 'OPAPER01', []);
+	await run(w);
+	assert.equal(personRow(w, -OWN).status, 'active');
+	w.env.ZOTERO_AMYBO_ACCOUNT = '';
+	ownPaper(w, 'OPAPER02', []);
+	rediscover(w);
+	due(w);
+	w.z.calls.length = 0;
+	const off = await run(w);
+	assert.equal(off.discovered, undefined);
+	assert.ok(!w.z.calls.some((c) => c.path === '/keys/current' || c.path.startsWith(`/groups/${OWN}`)), 'nothing asked');
+	// Set, but to another account's name: the look stops, no-key groups stop syncing, the admin is told once.
+	w.env.ZOTERO_AMYBO_ACCOUNT = 'someone-else';
+	const wrong = await run(w);
+	assert.equal(wrong.discovered, undefined);
+	assert.ok(!wrong.people.some((p) => p.userId === -OWN), 'not synced while the names differ');
+	assert.equal(w.DB.raw.prepare("SELECT value FROM zotero_meta WHERE name = 'amybo_uid'").get().value, '');
+	rediscover(w);
+	await run(w);
+	assert.equal(outbox(w).filter((m) => /no-key way is off/.test(m.subject)).length, 1, 'told once');
+	// The right name (any case): back on.
+	w.env.ZOTERO_AMYBO_ACCOUNT = 'AMYBO';
+	rediscover(w);
+	due(w);
+	const on = await run(w);
+	assert.ok(on.people.find((p) => p.userId === -OWN).created.some((c) => c.key === 'OPAPER02'));
 });
 
 test('no key: taken out of the group, or the group deleted: it drops out; its copies stay', async () => {

@@ -7,11 +7,6 @@
 // from My Library to a group stores it on the My Library item; this sync cannot write there (the key is read-only), so
 // it stores it on the group copy. Either way a later drag by hand finds the linked copy and does not make another.
 
-/**
- * The AMYBO Zotero account's user name, shown on the sync page for way 1 (invite it to your private group). PLACEHOLDER
- * until the account exists: set it before deploying (see the deploy steps).
- */
-export const AMYBO_ZOTERO_ACCOUNT = 'AMYBO-ACCOUNT-NAME';
 export const COLLECTION_NAME = 'AMYBO closed';
 export const CLOSED_TAG = 'Closed Access';
 export const SAME_AS = 'owl:sameAs';
@@ -74,7 +69,8 @@ export function classifyKey(info: KeyInfo, amyboGroupId: number | string): KeyKi
 	const ids = Object.keys(groups).filter((id) => id !== 'all' && groups[id]?.library);
 	if (groups.all?.library || groups.all?.write) problems.push('It can read all your groups: set Default Group Permissions to None, and give read-only access to your one private group under Specific Groups.');
 	if (Object.entries(groups).some(([, g]) => g.write)) problems.push('It can change a group: choose Read Only for your group. The sync only needs to read.');
-	if (!ids.length && !groups.all) problems.push('It cannot read anything: either tick "Allow library access" and "Allow notes access" under Personal Library, or give it read-only access to your one private group.');
+	if (!ids.length && groups.all && !groups.all.library && !groups.all.write) problems.push('It cannot read any group: Default Group Permissions gives no library access. Set Default Group Permissions to None, and under Specific Groups choose Read Only for your one private group. (For a collection in your own library instead, tick "Allow library access" and "Allow notes access" under Personal Library.)');
+	else if (!ids.length && !groups.all) problems.push('It cannot read anything: either tick "Allow library access" and "Allow notes access" under Personal Library, or give it read-only access to your one private group.');
 	else if (ids.length > 1) problems.push(`It can read ${ids.length} groups: give it read-only access to just your one private group for AMYBO papers.`);
 	else if (ids.length === 1 && ids[0] === String(amyboGroupId)) problems.push('That is the AMYBO group itself. Make a private group of your own for your closed-access papers, and a key that reads only that group.');
 	const ok = problems.length === 0 && ids.length === 1;

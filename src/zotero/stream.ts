@@ -360,6 +360,10 @@ export class StreamCore {
 			} catch {
 				continue; // the cron's sync reports an undecryptable key
 			}
+			// TODO(push, off: ZOTERO_PUSH="false"): before turning push on, check the topics. A group key's topic is
+			// /groups/<id>, which Zotero only accepts from a key that can read that group; the no-key groups (via 'amybo',
+			// no key_enc, so not subscribed here) would need one subscription with the AMYBO account's key, listing its
+			// groups' topics, and a removed or stopped group's topic dropped. Test against the real stream first.
 			const topic = topicOf(r.user_id, r.source);
 			const ok = await this.subscribe(r.user_id, key, topic);
 			if (!ok) {

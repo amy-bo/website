@@ -153,7 +153,7 @@ export class FakeZotero {
 			return t.split(/\s*\|\|\s*/).includes(o.data.itemType);
 		};
 
-		if (rest === '' && lib.type === 'group') return json({ id: lib.id, version: lib.version, data: { id: lib.id, name: `Group ${lib.id}`, type: 'Private', owner: 1, members: [], admins: [], ...(lib.meta ?? {}) } });
+		if (rest === '' && lib.type === 'group') return json({ id: lib.id, version: lib.version, data: { id: lib.id, name: `Group ${lib.id}`, type: 'Private', owner: 1, libraryReading: 'members', libraryEditing: 'members', fileEditing: 'none', members: [], admins: [], ...(lib.meta ?? {}) } });
 		if (rest === '/items/top' && q.get('format') === 'keys') return new Response(live.filter((o) => !o.data.parentItem).map((o) => o.key).join('\n'), { status: 200, headers: { 'content-type': 'text/plain', 'last-modified-version': String(lib.version), ...extra } });
 		if (rest === '/items/top') return page(live.filter((o) => !o.data.parentItem && o.version > since).map((o) => lib.out(o)));
 		if (rest === '/collections') return page([...lib.collections.values()].map((c) => ({ key: c.key, version: lib.version, data: { key: c.key, ...c.data } })));
