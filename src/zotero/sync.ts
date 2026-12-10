@@ -52,6 +52,8 @@ export interface ZoteroEnv extends EventsEnv {
 	ZOTERO_DRY_RUN?: string;
 	/** Most Zotero requests in one run (default 35 on the free plan, 500 with PAID_PLAN=true). */
 	ZOTERO_MAX_REQUESTS?: string;
+	/** "false": do not look for groups shared with the AMYBO account (the no-key way). */
+	ZOTERO_DISCOVER?: string;
 	/** Most D1 queries one run starts work after (default 700; a Workers Paid invocation may make 1,000). */
 	ZOTERO_MAX_D1?: string;
 	/**
@@ -95,11 +97,29 @@ export interface RunReport {
 	people: PersonReport[];
 	/** D1 queries this run made. */
 	d1?: number;
+	/** Groups shared with the AMYBO account, when this run looked (at most hourly). */
+	discovered?: Discovery;
 	/** ZOTERO_DRY_RUN: the writes that were refused. */
 	refused?: string[];
 }
 
 class GroupKeyError extends Error {}
+/** A no-key group the AMYBO account can no longer read: removed from it, or the group was deleted. */
+class LeftError extends Error {}
+/** How often the AMYBO account's groups are listed. */
+export const DISCOVER_MS = 60 * 60_000;
+export interface Discovery { groups: number; syncing: number[]; added: number[]; refused: { id: number; name: string; why: string }[]; left: number[] }
+/**
+ * Whether a group shared with the AMYBO account (the no-key way) may be synced, from /users/<id>/groups' data: Private
+ * Membership, library readable by members only, and File Editing "No one" (fileEditing "none"), so no PDF is ever
+ * stored in it on zotero.org. Null if fine, else what to change.
+ */
+export function groupGate(d: { type?: string; libraryReading?: string; fileEditing?: string }): string | null {
+	const why: string[] = [];
+	if (d.type !== 'Private' || d.libraryReading !== 'members') why.push('is public (set Group Type to Private Membership)');
+	if (d.fileEditing !== 'none') why.push('allows files (set File Editing to "No one")');
+	return why.length ? why.join(' and ') : null;
+}
 /** A paper that fails this many checks in a row is given up on (the admin is told) until the person changes it. */
 export const MAX_TRIES = 5;
 /** A first full look at a person's folders, saved as it goes: the folders listed so far and the papers they hold. */
@@ -232,12 +252,17 @@ export async function runZoteroSync(env: ZoteroEnv, o: RunOptions = {}): Promise
 	const which = o.userIds ? `AND user_id IN (${ids.map(() => '?').join(', ')})` : o.all ? '' : 'AND next_due <= ?';
 	// At most 20 people a run: those whose library changed within the active window first, then the longest overdue.
 	const activeSince = now() - schedule(env).windowMs;
-	const people = (
-		await db.prepare(`SELECT * FROM zotero_people WHERE status IN ('active', 'no-collection') AND key_enc IS NOT NULL ${which} ORDER BY (COALESCE(last_change_at, 0) > ?) DESC, next_due LIMIT 20`)
-			.bind(...(o.userIds ? ids : o.all ? [] : [now()]), activeSince)
-			.all<PersonRow>()
-	).results ?? [];
-	if (!people.length) return { ...report, why: o.userIds ? 'nobody named is syncing' : 'nobody due' };
+	// People with a key, and groups shared with the AMYBO account (no key: via 'amybo').
+	const select = async () =>
+		(
+			await db.prepare(`SELECT * FROM zotero_people WHERE status IN ('active', 'no-collection') AND (key_enc IS NOT NULL OR via = 'amybo') ${which} ORDER BY (COALESCE(last_change_at, 0) > ?) DESC, next_due LIMIT 20`)
+				.bind(...(o.userIds ? ids : o.all ? [] : [now()]), activeSince)
+				.all<PersonRow>()
+		).results ?? [];
+	let people = await select();
+	// At most hourly: which groups the AMYBO account has been added to (the no-key way to share).
+	const discover = !o.userIds && env.ZOTERO_DISCOVER !== 'false' && now() - Number((await getMeta(db, 'discovered_at')) ?? 0) >= DISCOVER_MS;
+	if (!people.length && !discover) return { ...report, why: o.userIds ? 'nobody named is syncing' : 'nobody due' };
 	const lock = await takeLock(db, now());
 	if (!lock) return { ...report, why: 'locked: another run is under way' };
 
@@ -247,7 +272,18 @@ export async function runZoteroSync(env: ZoteroEnv, o: RunOptions = {}): Promise
 	const run = new Run({ ...env, DB: countingDb(db, d1) }, client, now, d1, posNum(env.ZOTERO_MAX_D1, 700));
 	report.ran = true;
 	try {
-		await run.refreshIndex();
+		if (discover) {
+			try {
+				report.discovered = await run.discover();
+			} catch (e) {
+				if (e instanceof OutOfBudget || e instanceof ZoteroPause || e instanceof GroupKeyError) throw e;
+				// Tried again in an hour; the keyed sign-ups carry on regardless.
+				await setMeta(db, 'discovered_at', String(now()));
+				await log(db, null, 'discover-failed', String((e as Error)?.message ?? e));
+			}
+			people = await select();
+		}
+		if (people.length) await run.refreshIndex();
 		for (let i = 0; i < people.length; i++) {
 			if (client.spent || run.d1Spent()) break;
 			// One person may not take the whole run while others wait: at most 60% of what is left (at least 8 requests).
@@ -403,6 +439,78 @@ class Run {
 	}
 
 	/**
+	 * The no-key way: every group the AMYBO account has been added to, other than the AMYBO group and groups someone
+	 * already shares with a key of their own, is a source (all of it, as with a group key). Only if groupGate passes;
+	 * otherwise the admin is told once. A group the account is no longer in drops out; its copies stay.
+	 */
+	async discover(): Promise<Discovery> {
+		const gk = this.env.ZOTERO_GROUP_KEY!;
+		const out: Discovery = { groups: 0, syncing: [], added: [], refused: [], left: [] };
+		let uid = Number(await getMeta(this.db, 'amybo_user_id')) || 0;
+		if (!uid) {
+			uid = Number((await this.group(() => this.client.get<{ userID?: number }>('/keys/current', gk))).data?.userID) || 0;
+			if (!uid) throw new Error('Zotero did not say whose the group key is');
+			await setMeta(this.db, 'amybo_user_id', String(uid));
+		}
+		type G = { id: number; data: { name?: string; owner?: number; type?: string; libraryReading?: string; libraryEditing?: string; fileEditing?: string } };
+		const list = (await this.group(() => this.client.getAll<G>(`/users/${uid}/groups?format=json`, gk)))?.items ?? [];
+		const keyed = new Set(((await this.db.prepare("SELECT source FROM zotero_people WHERE source IS NOT NULL AND COALESCE(via, 'key') <> 'amybo' AND status IN ('active', 'no-collection') AND key_enc IS NOT NULL").all<{ source: string }>()).results ?? []).map((r) => r.source));
+		const reported = parseJson<Record<string, string>>(await getMeta(this.db, 'nokey_reported'), {});
+		const seen = new Set<number>();
+		const now = nowIso();
+		for (const g of list) {
+			if (String(g.id) === this.G) continue;
+			out.groups++;
+			const source = `groups/${g.id}`;
+			const name = String(g.data.name ?? `group ${g.id}`);
+			if (keyed.has(source)) {
+				await this.db.prepare("UPDATE zotero_people SET status = 'covered', updated_at = ? WHERE user_id = ? AND via = 'amybo' AND status <> 'covered'").bind(now, -g.id).run();
+				continue;
+			}
+			seen.add(g.id);
+			const why = groupGate(g.data);
+			const before = await this.db.prepare('SELECT status FROM zotero_people WHERE user_id = ?').bind(-g.id).first<{ status: string }>();
+			if (why) {
+				if (before && before.status !== 'refused') await this.db.prepare("UPDATE zotero_people SET status = 'refused', stop_reason = ?, updated_at = ? WHERE user_id = ?").bind(why, now, -g.id).run();
+				if (reported[g.id] !== why) out.refused.push({ id: g.id, name, why });
+				reported[g.id] = why;
+				continue;
+			}
+			delete reported[g.id];
+			out.syncing.push(g.id);
+			if (before?.status === 'active') continue;
+			// The person is the group's owner; the row is the group's own (user_id -<group id>), so it never clashes with a
+			// sign-up of theirs with a key.
+			await this.db
+				.prepare(`INSERT INTO zotero_people (user_id, username, display_name, key_enc, key_hash, collection_key, status, lib_version, next_due, source, via, owner_id, created_at, updated_at)
+					VALUES (?, ?, ?, NULL, NULL, NULL, 'active', 0, 0, ?, 'amybo', ?, ?, ?)
+					ON CONFLICT (user_id) DO UPDATE SET display_name = excluded.display_name, status = 'active', stop_reason = NULL, source = excluded.source, via = 'amybo', owner_id = excluded.owner_id, next_due = 0, updated_at = excluded.updated_at`)
+				.bind(-g.id, `group ${g.id}`, name, source, g.data.owner ?? null, now, now)
+				.run();
+			await log(this.db, -g.id, 'group-added', `${name} (group ${g.id}, owner ${g.data.owner ?? '?'})`);
+			out.added.push(g.id);
+		}
+		// No longer in the list: the account was taken out, or the group deleted. It drops out; copies stay.
+		for (const r of (await this.db.prepare("SELECT user_id FROM zotero_people WHERE via = 'amybo' AND status IN ('active', 'no-collection', 'refused')").all<{ user_id: number }>()).results ?? []) {
+			if (seen.has(-r.user_id)) continue;
+			await updatePerson(this.db, r.user_id, { status: 'left', stop_reason: 'the AMYBO account is no longer in the group (or it was deleted)', pending: null, scan: null });
+			await log(this.db, r.user_id, 'left', 'not in the AMYBO account\'s groups any more');
+			out.left.push(-r.user_id);
+		}
+		for (const id of Object.keys(reported)) if (!list.some((g) => String(g.id) === id)) delete reported[id];
+		await setMeta(this.db, 'nokey_reported', JSON.stringify(reported));
+		await setMeta(this.db, 'discovered_at', String(this.now()));
+		if (out.added.length || out.refused.length) {
+			const named = (id: number) => `"${String(list.find((g) => g.id === id)?.data.name ?? id)}" (group ${id}, owner ${list.find((g) => g.id === id)?.data.owner ?? '?'})`;
+			await notifyAdmin(this.env, `Zotero sync: groups shared with the AMYBO account`, [
+				...out.added.map((id) => `Now syncing ${named(id)}: everything in it is copied to the AMYBO group, details only.`),
+				...out.refused.map((g) => `Not synced: ${named(g.id)} ${g.why}. Ask the owner to change it in the group's settings on zotero.org; it is picked up within the hour after.`),
+			]);
+		}
+		return out;
+	}
+
+	/**
 	 * Tell the admin, once each, about folder paths with no match in the group, with how many papers came from each. Read
 	 * from the papers' rows, so paths from a run that was cut short are reported by the next one.
 	 */
@@ -492,8 +600,10 @@ class Run {
 		let lastChange = p.last_change_at ?? (Date.parse(p.created_at) || null);
 		const nextDue = () => this.now() + intervalMs(sched, lastChange, this.now());
 		let key: string;
+		// A group shared with the AMYBO account (no key of theirs): read with the AMYBO account's own key.
+		const viaAmybo = p.via === 'amybo';
 		try {
-			key = await decryptKey(this.env.ZOTERO_KEY_SECRET, p.key_enc!);
+			key = viaAmybo ? this.env.ZOTERO_GROUP_KEY! : await decryptKey(this.env.ZOTERO_KEY_SECRET, p.key_enc!);
 		} catch (e) {
 			rep.errors.push('the stored key cannot be decrypted (was ZOTERO_KEY_SECRET changed?)');
 			await updatePerson(this.db, p.user_id, { last_error: rep.errors[0], next_due: nextDue() });
@@ -503,6 +613,7 @@ class Run {
 			try {
 				return await fn();
 			} catch (e) {
+				if (viaAmybo && e instanceof ZoteroHttpError && (e.status === 403 || e.status === 401 || e.status === 404)) throw new LeftError(e.message);
 				if (e instanceof ZoteroHttpError && (e.status === 403 || e.status === 401)) throw new RevokedError(e.message);
 				throw e;
 			}
@@ -703,6 +814,13 @@ class Run {
 			await this.gaveUp(rep, gaveUp);
 		} catch (e) {
 			rep.left = pending.length;
+			if (e instanceof LeftError) {
+				// Like Stop: what is already in the AMYBO group stays.
+				rep.status = 'left';
+				await updatePerson(this.db, p.user_id, { status: 'left', stop_reason: `the AMYBO account can no longer read the group: ${e.message}`.slice(0, 500), pending: null, scan: null });
+				await log(this.db, p.user_id, 'left', e.message);
+				return rep;
+			}
 			if (e instanceof RevokedError) {
 				rep.status = 'revoked';
 				await updatePerson(this.db, p.user_id, { status: 'revoked', stop_reason: `Zotero refused the key: ${e.message}`, key_enc: null, key_hash: null, wake_hash: null, pending: null, scan: null });

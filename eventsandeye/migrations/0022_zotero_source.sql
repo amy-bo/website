@@ -6,3 +6,12 @@
 -- source: "users/<id>" or "groups/<id>". NULL (every row before this migration) means "users/<user_id>". One sign-up per
 -- Zotero user (user_id stays the key): signing up again with the other kind of key replaces the first.
 ALTER TABLE zotero_people ADD COLUMN source TEXT;
+
+-- The no-key way (10 Dec 2026, recommended): the person makes a private group, adds the AMYBO Zotero account to it and
+-- sets File Editing to "No one". The cron lists the account's groups at most hourly (src/zotero/sync.ts discover) and
+-- syncs each one that passes groupGate, with the AMYBO account's own key. Its row: user_id = -<group id> (so it never
+-- clashes with a keyed sign-up of the owner's), via = 'amybo', owner_id = the group's owner, key_enc NULL.
+-- status also: 'refused' (the group allows files or is public), 'left' (the account was taken out, or the group
+-- deleted), 'covered' (the owner shares the same group with a key of their own instead).
+ALTER TABLE zotero_people ADD COLUMN via TEXT;
+ALTER TABLE zotero_people ADD COLUMN owner_id INTEGER;

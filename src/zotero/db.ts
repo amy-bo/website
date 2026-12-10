@@ -31,6 +31,9 @@ export interface PersonRow {
 	failures?: string | null;
 	/** Migration 0022: "users/<id>" or "groups/<id>"; null = "users/<user_id>". */
 	source?: string | null;
+	/** Migration 0022: 'amybo' for a group shared with the AMYBO account (no key; user_id is -<group id>); else a key. */
+	via?: string | null;
+	owner_id?: number | null;
 }
 export interface ItemRow {
 	user_id: number;

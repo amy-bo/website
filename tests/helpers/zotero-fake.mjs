@@ -75,8 +75,19 @@ export class FakeZotero {
 		if (!who || this.revoked.has(key)) return new Response('Forbidden', { status: 403 });
 		if (path === '/keys/current') return json({ key, ...who });
 
+		// The groups a user is in (the AMYBO account's no-key shares): the AMYBO group, and each extra group listing them.
+		const gm = /^\/users\/(\d+)\/groups$/.exec(path);
+		if (gm) {
+			const uid = Number(gm[1]);
+			if (who.userID !== uid) return new Response('Forbidden', { status: 403 });
+			const mine = [this.group, ...this.libraries.filter((l) => l.type === 'group' && (l.meta?.owner === uid || (l.meta?.members ?? []).includes(uid)))];
+			const list = mine.map((l) => ({ id: l.id, version: l.version, data: { id: l.id, name: `Group ${l.id}`, type: 'Private', owner: 1, libraryReading: 'members', libraryEditing: 'members', fileEditing: 'none', members: [], ...(l.meta ?? {}) } }));
+			return json(list, { 'total-results': String(list.length), 'last-modified-version': '1' });
+		}
 		const lib = this.lib(path);
 		if (!lib) return new Response('Not found', { status: 404 });
+		// A group with a member list (the no-key shares): a key that reads "all groups" reads only the ones its user is in.
+		if (lib.meta?.members && !who.access?.groups?.[lib.id] && lib.meta.owner !== who.userID && !lib.meta.members.includes(who.userID)) return new Response('Forbidden', { status: 403 });
 		const allowed = lib.type === 'user' ? who.userID === lib.id && who.access?.user?.library : who.access?.groups?.[lib.id]?.library || who.access?.groups?.all?.library;
 		if (!allowed) return new Response('Forbidden', { status: 403 });
 		const rest = path.slice(lib.prefix.length);

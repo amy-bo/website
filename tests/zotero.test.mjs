@@ -11,7 +11,7 @@ import { FakeZotero, Library } from './helpers/zotero-fake.mjs';
 
 register('./helpers/ts-resolve.mjs', import.meta.url);
 const core = await import('../src/zotero/core.ts');
-const { runZoteroSync, schedule, isActive, isDormant, intervalMs } = await import('../src/zotero/sync.ts');
+const { runZoteroSync, schedule, isActive, isDormant, intervalMs, groupGate } = await import('../src/zotero/sync.ts');
 const server = await import('../src/zotero/server.ts');
 const wl = await import('../src/zotero/wake-link.ts');
 const F = await import('../src/zotero/folders.ts');
@@ -36,7 +36,7 @@ function world() {
 	});
 	const DB = d1();
 	for (const f of readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort()) DB.raw.exec(readFileSync(new URL(f, MIGRATIONS), 'utf8'));
-	const env = { DB, DEV_MODE: 'true', TOKEN_SECRET: 'unit-'.repeat(8), NOTIFY_EMAIL: 'hello@amybo.org', SITE_URL: 'https://amybo.org', ZOTERO_GROUP_ID: String(G), ZOTERO_GROUP_KEY: GROUP_KEY, ZOTERO_KEY_SECRET: SECRET };
+	const env = { DB, DEV_MODE: 'true', TOKEN_SECRET: 'unit-'.repeat(8), NOTIFY_EMAIL: 'hello@amybo.org', SITE_URL: 'https://amybo.org', ZOTERO_GROUP_ID: String(G), ZOTERO_GROUP_KEY: GROUP_KEY, ZOTERO_KEY_SECRET: SECRET, ZOTERO_DISCOVER: 'false' };
 	return { z, DB, env };
 }
 async function signUp(w, key = USER_KEY) {
@@ -1349,4 +1349,135 @@ test('switching kinds: one sign-up per person; the old source\'s papers keep the
 	assert.equal(w.DB.raw.prepare("SELECT COUNT(*) AS n FROM zotero_items WHERE state = 'removed'").get().n, before);
 	const r = (await run(w)).people[0];
 	assert.deepEqual(r.created.map((c) => c.key), ['OPAPER09']);
+});
+
+// ---------- the no-key way: a private group with the AMYBO account added (10 Dec 2026) ----------
+
+const AMYBO_UID = 2; // the AMYBO account (placeholder id); GROUP_KEY is its key
+const OWNER = 8000001; // a member who owns a private group (placeholder id)
+
+/** The AMYBO account in its own group and, by invitation, in members' groups. Groups: [id, meta]. */
+function noKeyWorld(groups) {
+	const w = groupWorld();
+	w.z.keys[GROUP_KEY] = { userID: AMYBO_UID, username: 'amybo', access: { groups: { [G]: { library: true, write: true }, all: { library: true, write: false } } } };
+	for (const [id, meta] of groups) {
+		const lib = id === OWN ? w.own : new Library('group', id, [], 10);
+		lib.meta = { name: `Closed papers ${id}`, owner: OWNER, type: 'Private', libraryReading: 'members', libraryEditing: 'members', fileEditing: 'none', members: [AMYBO_UID], ...meta };
+		if (id !== OWN) w.z.libraries.push(lib);
+		lib.collections ??= new Map();
+	}
+	w.env.ZOTERO_DISCOVER = 'true';
+	return w;
+}
+const rediscover = (w) => w.DB.raw.exec("DELETE FROM zotero_meta WHERE name = 'discovered_at'");
+const personRow = (w, id) => w.DB.raw.prepare('SELECT * FROM zotero_people WHERE user_id = ?').get(id);
+
+test('safety gate: only a private group whose files are off', () => {
+	assert.equal(groupGate({ type: 'Private', libraryReading: 'members', fileEditing: 'none' }), null);
+	assert.match(groupGate({ type: 'Private', libraryReading: 'members', fileEditing: 'members' }), /allows files/);
+	assert.match(groupGate({ type: 'Private', libraryReading: 'members', fileEditing: 'admins' }), /allows files/);
+	assert.match(groupGate({ type: 'PublicClosed', libraryReading: 'all', fileEditing: 'none' }), /is public/);
+	assert.match(groupGate({ type: 'PublicOpen', libraryReading: 'all', fileEditing: 'members' }), /is public .* and allows files/);
+	assert.match(groupGate({ type: 'Private', libraryReading: 'all', fileEditing: 'none' }), /is public/);
+	assert.match(groupGate({}), /is public .* and allows files/, 'nothing known: refused');
+});
+
+test('no key: a group the AMYBO account is added to is found within the hour and synced, folders and all; the owner is the person', async () => {
+	const w = noKeyWorld([[OWN, {}]]);
+	ownPaper(w, 'OPAPER01', ['OYEAST01']);
+	ownPaper(w, 'OPAPER02', []);
+	const r = await run(w);
+	assert.deepEqual(r.discovered.added, [OWN]);
+	const row = personRow(w, -OWN);
+	assert.deepEqual([row.via, row.source, row.owner_id, row.status, row.key_enc], ['amybo', `groups/${OWN}`, OWNER, 'active', null]);
+	assert.deepEqual(r.people[0].created.map((c) => c.key).sort(), ['OPAPER01', 'OPAPER02']);
+	assert.deepEqual(groupCopyOf(w, 'OPAPER01').data.collections, ['GYEAST01']);
+	assert.deepEqual(core.relationList(groupCopyOf(w, 'OPAPER01').data.relations), [`http://zotero.org/groups/${OWN}/items/OPAPER01`]);
+	assert.match(outbox(w).find((m) => /groups shared/.test(m.subject)).text_body, /Now syncing "Closed papers 7000001" \(group 7000001, owner 8000001\)/);
+	// Within the hour: not looked for again; a 304 for the group costs one request.
+	w.z.calls.length = 0;
+	due(w);
+	const quiet = await run(w);
+	assert.equal(quiet.discovered, undefined);
+	assert.ok(!w.z.calls.some((c) => /\/groups$/.test(c.path)));
+	assert.equal(w.z.calls.filter((c) => c.path.startsWith(`/groups/${OWN}/`)).length, 1);
+	// A new paper: synced on the same adaptive schedule.
+	ownPaper(w, 'OPAPER03', []);
+	due(w);
+	assert.deepEqual((await run(w)).people[0].created.map((c) => c.key), ['OPAPER03']);
+});
+
+test('no key: groups that allow files or are public are not synced; the admin is told once each, and a fixed group starts', async () => {
+	const w = noKeyWorld([[7000011, { fileEditing: 'members' }], [7000012, { type: 'PublicClosed', libraryReading: 'all' }], [7000013, { fileEditing: 'admins' }]]);
+	const r = await run(w);
+	assert.deepEqual(r.discovered.refused.map((g) => g.id), [7000011, 7000012, 7000013]);
+	assert.deepEqual(r.discovered.syncing, []);
+	assert.equal(w.DB.raw.prepare("SELECT COUNT(*) AS n FROM zotero_people WHERE via = 'amybo'").get().n, 0, 'nothing to sync');
+	const mail = outbox(w).filter((m) => /groups shared/.test(m.subject));
+	assert.equal(mail.length, 1);
+	assert.match(mail[0].text_body, /group 7000011.*allows files/);
+	assert.match(mail[0].text_body, /group 7000012.*is public/);
+	rediscover(w);
+	await run(w);
+	assert.equal(outbox(w).filter((m) => /groups shared/.test(m.subject)).length, 1, 'told once');
+	w.z.libraries.find((l) => l.id === 7000011).meta.fileEditing = 'none';
+	rediscover(w);
+	const r3 = await run(w);
+	assert.deepEqual(r3.discovered.added, [7000011]);
+	assert.equal(personRow(w, -7000011).status, 'active');
+	// Files switched back on later: it stops (refused), and the admin is told.
+	w.z.libraries.find((l) => l.id === 7000011).meta.fileEditing = 'members';
+	rediscover(w);
+	await run(w);
+	assert.equal(personRow(w, -7000011).status, 'refused');
+	assert.equal(outbox(w).filter((m) => /groups shared/.test(m.subject)).length, 3);
+});
+
+test('no key: a group its owner also shares with a key is synced once, by the key', async () => {
+	const w = noKeyWorld([[OWN, {}]]);
+	ownPaper(w, 'OPAPER01', []);
+	await call(w, server.postStart, { key: GROUP_READ_KEY });
+	const r = await run(w);
+	assert.deepEqual(r.discovered.syncing, [], 'covered by the key');
+	assert.equal(personRow(w, -OWN), undefined, 'no second person for it');
+	assert.equal(r.people.length, 1);
+	assert.equal(r.people[0].userId, U);
+	// The other order: shared the no-key way first, then a key: the key takes over; still one copy.
+	const w2 = noKeyWorld([[OWN, {}]]);
+	ownPaper(w2, 'OPAPER01', []);
+	await run(w2);
+	assert.equal(personRow(w2, -OWN).status, 'active');
+	await call(w2, server.postStart, { key: GROUP_READ_KEY });
+	assert.equal(personRow(w2, -OWN).status, 'covered');
+	due(w2);
+	const r2 = await run(w2);
+	assert.equal(r2.people.length, 1);
+	assert.equal(groupTops(w2).filter((o) => o.data.title === 'Group paper OPAPER01').length, 1, 'linked, not copied again');
+});
+
+test('no key: taken out of the group, or the group deleted: it drops out; its copies stay', async () => {
+	const w = noKeyWorld([[OWN, {}], [7000021, {}]]);
+	ownPaper(w, 'OPAPER01', []);
+	await run(w);
+	const copy = groupCopyOf(w, 'OPAPER01');
+	// The owner removes the AMYBO account: the next check of the group finds out at once.
+	w.own.meta.members = [];
+	ownPaper(w, 'OPAPER02', []);
+	due(w);
+	const r = await run(w);
+	assert.equal(r.people.find((p) => p.userId === -OWN).status, 'left');
+	assert.equal(personRow(w, -OWN).status, 'left');
+	assert.ok(w.z.group.objects.has(copy.key), 'the copy stays');
+	// The other group is deleted: dropped at the next look.
+	w.z.libraries = w.z.libraries.filter((l) => l.id !== 7000021);
+	rediscover(w);
+	const r2 = await run(w);
+	assert.deepEqual(r2.discovered.left, [7000021]);
+	assert.equal(personRow(w, -7000021).status, 'left');
+	// Added back: synced again.
+	w.own.meta.members = [AMYBO_UID];
+	rediscover(w);
+	const r3 = await run(w);
+	assert.deepEqual(r3.discovered.added, [OWN]);
+	assert.ok(r3.people.find((p) => p.userId === -OWN).created.some((c) => c.key === 'OPAPER02'));
 });

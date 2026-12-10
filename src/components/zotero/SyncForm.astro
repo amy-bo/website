@@ -23,7 +23,7 @@ const { contactHref } = Astro.props;
 		<div class="field">
 			<label for="zs-key">Your read-only Zotero key</label>
 			<input id="zs-key" name="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="40" required aria-describedby="zs-key-help" />
-			<p class="help" id="zs-key-help">24 letters and numbers, from <a href="https://www.zotero.org/settings/keys/new" target="_blank" rel="noopener">Zotero's new-key page</a>. A key for your personal library (way 2) can technically read all of it, even though we only read AMYBO closed. <button type="button" class="link" id="zs-show" aria-pressed="false">Show key</button></p>
+			<p class="help" id="zs-key-help">24 letters and numbers, from <a href="https://www.zotero.org/settings/keys/new" target="_blank" rel="noopener">Zotero's new-key page</a>. A key for your personal library (way 3) can technically read all of it, even though we only read AMYBO closed. <button type="button" class="link" id="zs-show" aria-pressed="false">Show key</button></p>
 		</div>
 		<p class="row"><button type="submit" class="submit" id="zs-check" disabled>Check my key</button></p>
 		<div id="zs-result" role="status" aria-live="polite" tabindex="-1"></div>
@@ -35,7 +35,7 @@ const { contactHref } = Astro.props;
 		<ul class="what">
 			<li><strong>Goes to the group:</strong> each paper's details (title, authors, journal, year, abstract, DOI and the rest), its tags, your notes on it, and your PDF highlights and comments as one note. Each gets the tag <em>Closed Access</em>.</li>
 			<li><strong>Never goes:</strong> PDFs, snapshots or any other file. They stay in your library.</li>
-			<li><strong>From now on:</strong> add a paper to your group (way 1) or AMYBO closed (way 2) and it appears in the group within about 5 minutes while you're adding papers, and otherwise within a few hours. Change your notes and the group copy follows. Take a paper out and its group copy stays, but stops updating.</li>
+			<li><strong>From now on:</strong> add a paper to your group or AMYBO closed and it appears in the group within about 5 minutes while you're adding papers, and otherwise within a few hours. Change your notes and the group copy follows. Take a paper out and its group copy stays, but stops updating.</li>
 			<li><strong>Folders:</strong> folders in your group, or inside AMYBO closed, are read too. Each paper goes into the AMYBO group's folder of the same name. If the group has none, it waits in an "Incoming closed access" folder for us to sort, and no new group folder is made.</li>
 		</ul>
 		<label class="choice"><input type="checkbox" id="zs-remember" /> <span>Keep the Stop and Zotero buttons on this browser (stored on this browser only, not your key).</span></label>
@@ -173,7 +173,7 @@ const { contactHref } = Astro.props;
 			const d = await post<Check>('/api/zotero/check', { key });
 			const a = d.access!;
 			if (!a.ok) {
-				result.innerHTML = `<p><strong>This key won't do yet, ${esc(d.user!.name)}.</strong></p>${list(a.problems)}<p>Easiest: make a new key at <a href="https://www.zotero.org/settings/keys/new" target="_blank" rel="noopener">Zotero's new-key page</a> with the ticks for way 1 or way 2 above, then paste that one.</p>`;
+				result.innerHTML = `<p><strong>This key won't do yet, ${esc(d.user!.name)}.</strong></p>${list(a.problems)}<p>Easiest: make a new key at <a href="https://www.zotero.org/settings/keys/new" target="_blank" rel="noopener">Zotero's new-key page</a> with the ticks for way 2 or way 3 above, then paste that one.</p>`;
 				result.classList.add('error');
 				result.focus();
 				return;
@@ -184,8 +184,8 @@ const { contactHref } = Astro.props;
 				? `${d.user!.name}: ${c.total}${c.truncated ? '+' : ''} paper${c.total === 1 ? '' : 's'} in ${where}${d.syncing ? ' (already syncing: starting again just replaces the key)' : ''}`
 				: `${d.user!.name}: your key is fine, but there is no AMYBO closed collection yet`;
 			const kindNote = d.kind === 'group'
-				? '<p class="help">Way 1: this key can read only this group. Everything in it is shared, details only.</p>'
-				: '<p class="help">Way 2: this key can read your whole personal library. The sync only reads AMYBO closed.</p>';
+				? '<p class="help">Way 2: this key can read only this group. Everything in it is shared, details only.</p>'
+				: '<p class="help">Way 3: this key can read your whole personal library. The sync only reads AMYBO closed.</p>';
 			const extras = kindNote + (a.extras.length ? `<p class="help">${a.extras.map(esc).join(' ')}</p>` : '');
 			$('zs-preview-body').innerHTML = c
 				? `${extras}${c.others ? `<p class="help">You have ${c.others + 1} collections called AMYBO closed: the top-level one is used.</p>` : ''}<div class="scroll"><table><thead><tr><th scope="col">Paper</th><th scope="col">What happens</th></tr></thead><tbody>${c.papers.map((p) => `<tr><td>${esc(p.title)}${p.who || p.year ? `<br><span class="help">${esc([p.who, p.year].filter(Boolean).join(', '))}</span>` : ''}</td><td>${esc(p.status)}</td></tr>`).join('') || '<tr><td colspan="2">None yet. Papers you add later sync too.</td></tr>'}</tbody></table></div>`

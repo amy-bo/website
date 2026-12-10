@@ -179,6 +179,8 @@ export async function postStart(ctx: Ctx, o: ServerOptions) {
 		.bind(info.userID, set.username, set.display_name, set.key_enc, set.key_hash, set.stop_hash, set.collection_key, set.status, now, now)
 		.run();
 	await db.prepare('UPDATE zotero_people SET wake_hash = ?, woken_at = NULL, source = ? WHERE user_id = ?').bind(set.wake_hash, source, info.userID).run();
+	// The same group shared the no-key way too (the AMYBO account added to it): the key's sign-up takes over.
+	if (group) await db.prepare("UPDATE zotero_people SET status = 'covered', updated_at = ? WHERE via = 'amybo' AND source = ?").bind(now, source).run();
 	await log(db, info.userID, 'started', `${set.display_name || set.username || info.userID}: ${group ? `group ${group.id}` : collections.length ? COLLECTION_NAME : `no "${COLLECTION_NAME}" collection yet`}`);
 	// collectionKey / groupId: for the "Zotero" link (src/zotero/wake-link.ts), which opens that collection or group.
 	return { ok: true, token, wake, collectionKey: set.collection_key, groupId: group?.id ?? null, kind: access.kind, status: set.status, name: set.display_name || set.username || String(info.userID) };

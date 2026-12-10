@@ -7,6 +7,11 @@
 // from My Library to a group stores it on the My Library item; this sync cannot write there (the key is read-only), so
 // it stores it on the group copy. Either way a later drag by hand finds the linked copy and does not make another.
 
+/**
+ * The AMYBO Zotero account's user name, shown on the sync page for way 1 (invite it to your private group). PLACEHOLDER
+ * until the account exists: set it before deploying (see the deploy steps).
+ */
+export const AMYBO_ZOTERO_ACCOUNT = 'AMYBO-ACCOUNT-NAME';
 export const COLLECTION_NAME = 'AMYBO closed';
 export const CLOSED_TAG = 'Closed Access';
 export const SAME_AS = 'owl:sameAs';
