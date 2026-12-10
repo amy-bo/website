@@ -25,6 +25,10 @@ export interface PersonRow {
 	/** The wake token's hash and the last wake (migration 0020). */
 	wake_hash?: string | null;
 	woken_at?: number | null;
+	/** Migration 0021: folder keys under AMYBO closed at the last check; a first full look in progress; failures per paper. */
+	subtree?: string | null;
+	scan?: string | null;
+	failures?: string | null;
 }
 export interface ItemRow {
 	user_id: number;
@@ -74,22 +78,30 @@ const fromRow = (r: IndexRow): GroupEntry => ({
 	sameAs: parseJson<string[]>(r.same_as, []), trashed: !!r.trashed, data: parseJson<ZoteroData>(r.data, {}),
 });
 
+/**
+ * Up to 100 group objects a query (one JSON parameter, unpacked with json_each): building the index for a group of
+ * thousands is a few dozen D1 queries, not one a paper.
+ */
 export async function putIndex(db: D1Database, objs: { key: string; version: number; data: ZoteroData }[]) {
-	const stmts = objs
+	const rows = objs
 		.filter((o) => o.data.itemType !== 'attachment' && o.data.itemType !== 'annotation')
 		.map((o) => {
 			const e = groupEntry(o);
-			return db
-				.prepare(`INSERT INTO zotero_group_index (group_key, version, parent, item_type, doi, title_key, same_as, trashed, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-					ON CONFLICT (group_key) DO UPDATE SET version = excluded.version, parent = excluded.parent, item_type = excluded.item_type, doi = excluded.doi,
-					title_key = excluded.title_key, same_as = excluded.same_as, trashed = excluded.trashed, data = excluded.data`)
-				.bind(e.key, e.version, e.parent, e.itemType, e.doi, e.titleKey, JSON.stringify(e.sameAs), e.trashed ? 1 : 0, JSON.stringify(e.data));
+			return { k: e.key, v: e.version, p: e.parent, t: e.itemType, d: e.doi, tk: e.titleKey, s: JSON.stringify(e.sameAs), x: e.trashed ? 1 : 0, j: JSON.stringify(e.data) };
 		});
-	for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
+	for (let i = 0; i < rows.length; i += 100) {
+		await db
+			.prepare(`INSERT INTO zotero_group_index (group_key, version, parent, item_type, doi, title_key, same_as, trashed, data)
+				SELECT json_extract(value, '$.k'), json_extract(value, '$.v'), json_extract(value, '$.p'), json_extract(value, '$.t'), json_extract(value, '$.d'),
+				json_extract(value, '$.tk'), json_extract(value, '$.s'), json_extract(value, '$.x'), json_extract(value, '$.j') FROM json_each(?) WHERE true
+				ON CONFLICT (group_key) DO UPDATE SET version = excluded.version, parent = excluded.parent, item_type = excluded.item_type, doi = excluded.doi,
+				title_key = excluded.title_key, same_as = excluded.same_as, trashed = excluded.trashed, data = excluded.data`)
+			.bind(JSON.stringify(rows.slice(i, i + 100)))
+			.run();
+	}
 }
 export async function dropIndex(db: D1Database, keys: string[]) {
-	const stmts = keys.map((k) => db.prepare('DELETE FROM zotero_group_index WHERE group_key = ?').bind(k));
-	for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
+	for (let i = 0; i < keys.length; i += 500) await db.prepare('DELETE FROM zotero_group_index WHERE group_key IN (SELECT value FROM json_each(?))').bind(JSON.stringify(keys.slice(i, i + 500))).run();
 }
 export async function indexSize(db: D1Database): Promise<number> {
 	return (await db.prepare('SELECT COUNT(*) AS n FROM zotero_group_index').first<{ n: number }>())?.n ?? 0;

@@ -15,7 +15,7 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { sendEmail } from '../../eventsandeye/src/email';
 import { type Env as EventsEnv, notifyEmail } from '../../eventsandeye/src/env';
-import { OutOfBudget, ZoteroClient, ZoteroHttpError, ZoteroPause, writeToken } from './api';
+import { DryRunRefused, OutOfBudget, ZoteroClient, ZoteroHttpError, ZoteroPause, writeToken } from './api';
 import {
 	annotationsNote, type Annotation, COLLECTION_NAME, decryptKey, differs, findGroupCopy, type GroupEntry, groupKeysFromRelations, hashHex, canon,
 	mapItem, mapNote, type Match, userItemUri, type ZoteroData,
@@ -52,6 +52,8 @@ export interface ZoteroEnv extends EventsEnv {
 	ZOTERO_DRY_RUN?: string;
 	/** Most Zotero requests in one run (default 35 on the free plan, 500 with PAID_PLAN=true). */
 	ZOTERO_MAX_REQUESTS?: string;
+	/** Most D1 queries one run starts work after (default 700; a Workers Paid invocation may make 1,000). */
+	ZOTERO_MAX_D1?: string;
 	/**
 	 * A group collection key copies of papers sitting directly in AMYBO closed (no sub-folder) are filed in (default:
 	 * none, so they are Unfiled, tagged Closed Access). Papers in sub-folders go to the matching group folder.
@@ -80,6 +82,10 @@ export interface PersonReport {
 	unmatched: string[];
 	left: number;
 	errors: string[];
+	/** Papers given up on this run after MAX_TRIES failures. */
+	failed?: string[];
+	/** This person's share of the run's requests ran out; the rest carries on next run. */
+	outOfBudget?: boolean;
 }
 export interface RunReport {
 	ran: boolean;
@@ -87,11 +93,46 @@ export interface RunReport {
 	requests: number;
 	groupVersion?: number;
 	people: PersonReport[];
+	/** D1 queries this run made. */
+	d1?: number;
 	/** ZOTERO_DRY_RUN: the writes that were refused. */
 	refused?: string[];
 }
 
 class GroupKeyError extends Error {}
+/** A paper that fails this many checks in a row is given up on (the admin is told) until the person changes it. */
+export const MAX_TRIES = 5;
+/** A first full look at a person's folders, saved as it goes: the folders listed so far and the papers they hold. */
+type Scan = { target: number | null; done: string[]; members: string[] };
+
+/**
+ * env.DB, counting its queries (each statement of a batch counts, as Cloudflare counts them): a run stops starting new
+ * work once it has made ZOTERO_MAX_D1, well inside the 1,000 a Workers Paid invocation may make.
+ */
+export function countingDb(db: D1Database, counter: { n: number }): D1Database {
+	const real = new WeakMap<object, unknown>();
+	const stmt = (st: object): object => {
+		const px = new Proxy(st, {
+			get(t, k) {
+				const v = (t as Record<string | symbol, unknown>)[k];
+				if (typeof v !== 'function') return v;
+				if (k === 'bind') return (...a: unknown[]) => stmt((v as (...a: unknown[]) => object).apply(t, a));
+				if (k === 'run' || k === 'first' || k === 'all' || k === 'raw') return (...a: unknown[]) => (counter.n++, (v as (...a: unknown[]) => unknown).apply(t, a));
+				return (v as (...a: unknown[]) => unknown).bind(t);
+			},
+		});
+		real.set(px, st);
+		return px;
+	};
+	return new Proxy(db, {
+		get(t, k) {
+			const v = (t as unknown as Record<string | symbol, unknown>)[k];
+			if (k === 'prepare') return (sql: string) => stmt(t.prepare(sql));
+			if (k === 'batch') return (list: object[]) => ((counter.n += list.length), t.batch(list.map((x) => (real.get(x) ?? x) as never)));
+			return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+		},
+	});
+}
 class RevokedError extends Error {}
 /** A write was refused with 412: the group changed since the index was read. */
 class StaleIndex extends Error {}
@@ -202,15 +243,22 @@ export async function runZoteroSync(env: ZoteroEnv, o: RunOptions = {}): Promise
 
 	const budget = o.budget ?? (Number(env.ZOTERO_MAX_REQUESTS) || (env.PAID_PLAN === 'true' ? 500 : 35));
 	const client = new ZoteroClient({ fetch: o.fetch, budget, now, dryRun: env.ZOTERO_DRY_RUN === 'true' });
-	const run = new Run(env, client, now);
+	const d1 = { n: 0 };
+	const run = new Run({ ...env, DB: countingDb(db, d1) }, client, now, d1, posNum(env.ZOTERO_MAX_D1, 700));
 	report.ran = true;
 	try {
 		await run.refreshIndex();
-		for (const p of people) {
-			if (client.spent) break;
-			report.people.push(await run.person(p));
+		for (let i = 0; i < people.length; i++) {
+			if (client.spent || run.d1Spent()) break;
+			// One person may not take the whole run while others wait: at most 60% of what is left (at least 8 requests).
+			const others = people.length - 1 - i;
+			client.budget = others ? Math.min(budget, client.used + Math.max(8, Math.ceil((budget - client.used) * 0.6))) : budget;
+			try {
+				report.people.push(await run.person(people[i]));
+			} finally {
+				client.budget = budget;
+			}
 		}
-		await run.reportFolders(report.people);
 	} catch (e) {
 		if (e instanceof ZoteroPause) await setMeta(db, 'pause_until', String(e.untilMs));
 		else if (e instanceof GroupKeyError) {
@@ -222,10 +270,16 @@ export async function runZoteroSync(env: ZoteroEnv, o: RunOptions = {}): Promise
 			]);
 		} else if (!(e instanceof OutOfBudget)) throw e;
 	} finally {
-		if (client.backoffUntil > now()) await setMeta(db, 'pause_until', String(client.backoffUntil));
-		await dropLock(db, lock);
+		try {
+			// Unmatched folders are read from the papers' rows, so a run cut short still reports them (now or next run).
+			await run.reportFolders().catch((e) => console.error('zotero: folder report failed', e));
+			if (client.backoffUntil > now()) await setMeta(db, 'pause_until', String(client.backoffUntil));
+		} finally {
+			await dropLock(db, lock);
+		}
 	}
 	report.requests = client.used;
+	report.d1 = d1.n;
 	if (client.dryRun) report.refused = client.refused;
 	report.groupVersion = run.groupVersion;
 	return report;
@@ -240,19 +294,34 @@ class Run {
 	/** The group's folders, read at most once a run, when needed. */
 	private gfolders: Promise<FolderTree> | null = null;
 	private incomingKey: Promise<string> | null = null;
+	/**
+	 * A PUT of one group item went through since the index was last read. Its response's library version may include
+	 * other people's changes the index has not seen, so it never moves groupVersion on: the next create reads the
+	 * changes first (refreshIndex), as does the next paper's match.
+	 */
+	private wrote = false;
+	private foldersChecked = false;
+	private flaggedFolders = false;
 	readonly db: D1Database;
 	readonly G: string;
 	readonly look: ReturnType<typeof indexLookup>;
 	readonly env: ZoteroEnv;
 	readonly client: ZoteroClient;
 	readonly now: () => number;
-	constructor(env: ZoteroEnv, client: ZoteroClient, now: () => number) {
+	readonly d1: { n: number };
+	readonly maxD1: number;
+	constructor(env: ZoteroEnv, client: ZoteroClient, now: () => number, d1: { n: number } = { n: 0 }, maxD1 = Infinity) {
 		this.env = env;
 		this.client = client;
 		this.now = now;
+		this.d1 = d1;
+		this.maxD1 = maxD1;
 		this.db = env.DB;
 		this.G = groupId(env);
 		this.look = indexLookup(env.DB);
+	}
+	d1Spent() {
+		return this.d1.n >= this.maxD1;
 	}
 
 	private async group<T>(fn: () => Promise<T>): Promise<T> {
@@ -269,6 +338,7 @@ class Run {
 		const gk = this.env.ZOTERO_GROUP_KEY!;
 		const since = Number((await getMeta(this.db, 'group_version')) ?? 0);
 		const r = await this.group(() => this.client.getAll<ZObj>(`/groups/${this.G}/items?since=${since}&format=json&includeTrashed=1&itemType=-attachment`, gk, { ifModifiedSince: since || undefined }));
+		this.wrote = false;
 		if (!r) {
 			this.groupVersion = since;
 			return;
@@ -280,7 +350,10 @@ class Run {
 		}
 		this.groupVersion = r.version ?? since;
 		await setMeta(this.db, 'group_version', String(this.groupVersion));
-		await this.checkReportedFolders();
+		if (!this.foldersChecked) {
+			this.foldersChecked = true;
+			await this.checkReportedFolders();
+		}
 	}
 
 	/** The AMYBO group's folders (collections). */
@@ -297,6 +370,7 @@ class Run {
 				const tree = await this.groupFolders();
 				const found = findFolderByName(tree, name);
 				if (found) return found;
+				if (this.wrote) await this.refreshIndex();
 				try {
 					const r = await this.group(() =>
 						this.client.request<{ successful?: Record<string, { key: string }>; success?: Record<string, string>; failed?: Record<string, { code: number; message: string }> }>('POST', `/groups/${this.G}/collections`, this.env.ZOTERO_GROUP_KEY!, {
@@ -326,19 +400,32 @@ class Run {
 		return this.incomingKey;
 	}
 
-	/** Tell the admin, once each, about folder paths new to the report, with how many papers each has. */
-	async reportFolders(people: PersonReport[]) {
-		const paths = new Map<string, Set<string>>();
-		for (const p of people) for (const u of p.unmatched) paths.set(u, (paths.get(u) ?? new Set<string>()).add(p.name));
-		if (!paths.size) return;
+	/**
+	 * Tell the admin, once each, about folder paths with no match in the group, with how many papers came from each. Read
+	 * from the papers' rows, so paths from a run that was cut short are reported by the next one.
+	 */
+	async reportFolders() {
+		// Only when a paper was filed with an unmatched path since the last report (flag set as it is filed): one small
+		// read otherwise.
+		if (!(await getMeta(this.db, 'folders_pending'))) return;
+		await setMeta(this.db, 'folders_pending', null);
+		const rows = (await this.db.prepare("SELECT i.unmatched, COALESCE(p.display_name, p.username, CAST(p.user_id AS TEXT)) AS name FROM zotero_items i JOIN zotero_people p ON p.user_id = i.user_id WHERE i.unmatched IS NOT NULL AND i.state = 'synced'").all<{ unmatched: string; name: string }>()).results ?? [];
+		if (!rows.length) return;
+		const paths = new Map<string, { names: Set<string>; n: number }>();
+		for (const r of rows) for (const u of parseJson<string[]>(r.unmatched, [])) {
+			const e = paths.get(u) ?? { names: new Set<string>(), n: 0 };
+			e.names.add(r.name);
+			e.n++;
+			paths.set(u, e);
+		}
 		const reported = parseJson<Reported>(await getMeta(this.db, 'folders_reported'), {});
-		const fresh = [...paths.keys()].filter((k) => reported[k]?.state !== 'unmatched');
+		const fresh = [...paths.keys()].filter((k) => !reported[k]).sort();
 		if (!fresh.length) return;
 		const incoming = this.env.ZOTERO_INCOMING_COLLECTION || INCOMING_DEFAULT;
 		const lines: string[] = [];
 		for (const path of fresh) {
-			const n = await this.unmatchedCount(path);
-			lines.push(`"${path}" (${[...paths.get(path)!].join(', ')}): ${n} paper${n === 1 ? '' : 's'} so far.`);
+			const { names, n } = paths.get(path)!;
+			lines.push(`"${path}" (${[...names].join(', ')}): ${n} paper${n === 1 ? '' : 's'} so far.`);
 			reported[path] = { state: 'unmatched', at: nowIso() };
 			await log(this.db, null, 'folder-unmatched', `${path}: ${n}`);
 		}
@@ -435,84 +522,132 @@ class Run {
 			const folders = async () => (tree ??= await user(() => this.userFolders(p.user_id, key)));
 			const ctx = { ck: ck!, folders };
 
+			const failures = parseJson<Record<string, number>>(p.failures, {});
+			const saveFailures = () => updatePerson(this.db, p.user_id, { failures: Object.keys(failures).length ? JSON.stringify(failures) : null });
+			const gaveUp: string[] = [];
+
 			if (!pending.length) {
 				const since = p.lib_version || 0;
-				let changed: { items: ZObj[]; version: number | null } | null;
-				try {
-					changed = await user(() => this.client.getAll<ZObj>(`${U}/collections/${ck}/items?since=${since}&format=json`, key, { ifModifiedSince: since || undefined }));
-				} catch (e) {
-					if (e instanceof ZoteroHttpError && e.status === 404) {
+				const knownSub = parseJson<string[] | null>(p.subtree, null);
+				let scan = parseJson<Scan | null>(p.scan, null);
+				let changes: ZObj[] = [];
+				let deletedKeys: string[] = [];
+				let version: number | null = null;
+				let retryOnly = false;
+				if (!scan && since && knownSub) {
+					// One request for the whole library: anything changed since last time (papers, their notes and highlights, moves
+					// between folders, which change a paper's version). Zotero answers 304 when nothing has.
+					const r = await user(() => this.client.getAll<ZObj>(`${U}/items?since=${since}&format=json&includeTrashed=1`, key, { ifModifiedSince: since }));
+					if (r) {
+						changes = r.items;
+						version = r.version;
+						deletedKeys = (await user(() => this.client.get<{ items?: string[] }>(`${U}/deleted?since=${since}`, key))).data?.items ?? [];
+					} else if (Object.keys(failures).length) retryOnly = true;
+					else {
+						await updatePerson(this.db, p.user_id, { next_due: nextDue(), last_ok_at: nowIso(), last_error: null });
+						return rep;
+					}
+				}
+				rows = await itemRows(this.db, p.user_id);
+				if (retryOnly) {
+					// Nothing new: only the papers that failed before are tried again.
+					pending = Object.keys(failures);
+					target = since;
+				} else {
+					const tree = await folders();
+					if (!tree.has(ck!)) {
 						await updatePerson(this.db, p.user_id, { status: 'no-collection', collection_key: null, next_due: this.now() + 5 * 60_000 });
 						rep.status = 'no-collection';
 						return rep;
 					}
-					throw e;
-				}
-				if (!changed) {
-					await updatePerson(this.db, p.user_id, { next_due: nextDue(), last_ok_at: nowIso(), last_error: null });
-					return rep;
-				}
-				// 200: the library version went up. The person is now checked every ZOTERO_ACTIVE_MINUTES for the next hour
-				// (ZOTERO_ACTIVE_WINDOW_MINUTES); each change starts the hour again.
-				lastChange = this.now();
-				await updatePerson(this.db, p.user_id, { last_change_at: lastChange });
-				rows = await itemRows(this.db, p.user_id);
-				// Every folder under AMYBO closed: what changed in each (a paper moved between them has a new version, so it
-				// shows in the folder it moved to), and which papers each holds (a paper may sit in several).
-				const sub = [...subtree(await folders(), ck!)];
-				const changedItems = [...changed.items];
-				for (const c of sub) {
-					if (c === ck) continue;
-					const more = await user(() => this.client.getAll<ZObj>(`${U}/collections/${c}/items?since=${since}&format=json`, key));
-					changedItems.push(...(more?.items ?? []));
-				}
-				const members = new Set<string>();
-				let keysRes: { version: number | null } = { version: null };
-				for (const c of sub) {
-					const r = await user(() => this.client.get<string>(`${U}/collections/${c}/items/top?format=keys`, key));
-					if (c === ck) keysRes = r;
-					for (const k of String(r.data).split(/\s+/).filter(Boolean)) members.add(k);
-				}
-				const affected = new Set<string>();
-				for (const k of members) {
-					const r = rows.get(k);
-					if (!r || r.state === 'removed') affected.add(k);
-				}
-				for (const o of changedItems) {
-					const parent = typeof o.data.parentItem === 'string' ? o.data.parentItem : o.key;
-					if (members.has(parent)) affected.add(parent);
-				}
-				if (since) {
+					const sub = subtree(tree, ck!);
+					const members = new Set<string>();
+					if (scan || !since || !knownSub) {
+						// A full look (the first sync, or the first since folders were read): which papers each folder holds, one
+						// request a folder, saved as it goes so a run that runs out of requests carries on where it stopped.
+						scan ??= { target: null, done: [], members: [] };
+						for (const c of [...sub].filter((c) => !scan!.done.includes(c))) {
+							const r = await user(() => this.client.get<string>(`${U}/collections/${c}/items/top?format=keys`, key));
+							scan.target ??= r.version;
+							scan.members = [...new Set([...scan.members, ...String(r.data).split(/\s+/).filter(Boolean)])];
+							scan.done.push(c);
+							await updatePerson(this.db, p.user_id, { scan: JSON.stringify(scan) });
+						}
+						for (const k of scan.members) members.add(k);
+						if (since) {
+							const r = await user(() => this.client.getAll<ZObj>(`${U}/items?since=${since}&format=json&includeTrashed=1`, key));
+							changes = r?.items ?? [];
+							deletedKeys = (await user(() => this.client.get<{ items?: string[] }>(`${U}/deleted?since=${since}`, key))).data?.items ?? [];
+						}
+						version = scan.target;
+					} else {
+						// What it held last time (each paper's folders are saved), then what changed since.
+						for (const r of rows.values()) {
+							if (r.state === 'removed') continue;
+							if (parseJson<string[] | null>(r.folders, null)?.some((k) => sub.has(k)) ?? sub.has(ck!)) members.add(r.source_key);
+						}
+						// Papers that failed were in it then (they may have no row yet).
+						for (const k of Object.keys(failures)) members.add(k);
+						// A folder new under AMYBO closed (made, or moved in): its papers may not have changed, so list them.
+						for (const c of [...sub].filter((c) => !knownSub.includes(c))) {
+							const r = await user(() => this.client.get<string>(`${U}/collections/${c}/items/top?format=keys`, key));
+							for (const k of String(r.data).split(/\s+/).filter(Boolean)) members.add(k);
+						}
+						for (const o of changes) {
+							if (typeof o.data.parentItem === 'string') continue;
+							if (!o.data.deleted && (o.data.collections ?? []).some((c) => sub.has(c))) members.add(o.key);
+							else members.delete(o.key);
+						}
+						for (const k of deletedKeys) members.delete(k);
+					}
+					const affected = new Set<string>();
+					for (const k of members) {
+						const r = rows.get(k);
+						if (!r || r.state === 'removed') affected.add(k);
+					}
 					// Highlights sit on an attachment, a level below the paper; deleted children change the paper's notes.
 					const childOwner = new Map<string, string>();
 					for (const r of rows.values()) for (const c of parseJson<string[]>(r.children, [])) childOwner.set(c, r.source_key);
-					const ann = await user(() => this.client.getAll<ZObj>(`${U}/items?since=${since}&itemType=annotation&format=json`, key));
-					for (const a of ann?.items ?? []) {
-						const owner = childOwner.get(String(a.data.parentItem));
+					for (const o of changes) {
+						const parent = typeof o.data.parentItem === 'string' ? o.data.parentItem : o.key;
+						const owner = members.has(parent) ? parent : childOwner.get(parent);
 						if (owner && members.has(owner)) affected.add(owner);
 					}
-					const del = await user(() => this.client.get<{ items?: string[] }>(`${U}/deleted?since=${since}`, key));
-					for (const k of del.data?.items ?? []) {
+					for (const k of deletedKeys) {
 						const owner = childOwner.get(k);
 						if (owner && members.has(owner)) affected.add(owner);
 					}
-				}
-				// Taken out of the collection (or deleted): the group copy stays, no longer updated.
-				for (const r of rows.values()) {
-					if ((r.state === 'synced' || r.state === 'skipped') && !members.has(r.source_key)) {
-						await putItem(this.db, { ...r, state: 'removed', removed_at: nowIso() });
-						await log(this.db, p.user_id, 'removed', `${r.source_key} ${r.title ?? ''} (group copy ${r.group_key ?? 'none'} kept, no longer updated)`);
-						rep.removed.push({ key: r.source_key, title: r.title ?? '', groupKey: r.group_key });
+					for (const k of Object.keys(failures)) {
+						if (members.has(k)) affected.add(k);
+						else delete failures[k];
 					}
+					// Taken out of the collection (or deleted): the group copy stays, no longer updated.
+					for (const r of rows.values()) {
+						if ((r.state === 'synced' || r.state === 'skipped' || r.state === 'failed') && !members.has(r.source_key)) {
+							await putItem(this.db, { ...r, state: 'removed', removed_at: nowIso() });
+							await log(this.db, p.user_id, 'removed', `${r.source_key} ${r.title ?? ''} (group copy ${r.group_key ?? 'none'} kept, no longer updated)`);
+							rep.removed.push({ key: r.source_key, title: r.title ?? '', groupKey: r.group_key });
+						}
+					}
+					// Activity (5-minute checks for the next hour) only for a change to what is shared, not elsewhere in the library.
+					if ([...affected].some((k) => !(k in failures)) || rep.removed.length) {
+						lastChange = this.now();
+						await updatePerson(this.db, p.user_id, { last_change_at: lastChange });
+					}
+					pending = [...affected];
+					target = version ?? since;
+					await updatePerson(this.db, p.user_id, { pending: JSON.stringify(pending), target_version: target, subtree: JSON.stringify([...sub]), scan: null });
+					await saveFailures();
 				}
-				pending = [...affected];
-				target = changed.version ?? keysRes.version ?? since;
-				await updatePerson(this.db, p.user_id, { pending: JSON.stringify(pending), target_version: target });
-			} else rows = await itemRows(this.db, p.user_id);
+			} else {
+				// Carrying on from a run cut short: the papers that failed are tried again too.
+				rows = await itemRows(this.db, p.user_id);
+				pending = [...new Set([...pending, ...Object.keys(failures)])];
+			}
 
-			// The papers to sync, 25 at a time. One that fails is tried again next run; the others carry on.
-			const retry: string[] = [];
-			while (pending.length && !this.client.spent) {
+			// The papers to sync, 25 at a time. One that fails is tried again at the next checks, at most MAX_TRIES times;
+			// the others carry on, and so does looking for new changes.
+			while (pending.length && !this.client.spent && !this.d1Spent()) {
 				const batch = pending.slice(0, 25);
 				const got = await user(() => this.client.get<ZObj[]>(`${U}/items?itemKey=${batch.join(',')}&format=json`, key));
 				const byKey = new Map((Array.isArray(got.data) ? got.data : []).map((o) => [o.key, o]));
@@ -520,31 +655,43 @@ class Run {
 					const src = byKey.get(k);
 					try {
 						if (src && !src.data.deleted && !src.data.parentItem) await this.item(p, key, src, rows.get(k), rep, user, ctx);
+						if (k in failures) {
+							delete failures[k];
+							await saveFailures();
+						}
 					} catch (e) {
 						if (e instanceof RevokedError || e instanceof OutOfBudget || e instanceof ZoteroPause || e instanceof GroupKeyError) throw e;
 						const msg = `${k}: ${String((e as Error)?.message ?? e)}`;
 						rep.errors.push(msg);
 						await log(this.db, p.user_id, 'error', msg);
-						retry.push(k);
+						// A write the dry run refused is not the paper's fault: tried again each run, never given up on.
+						failures[k] = e instanceof DryRunRefused ? 0 : (failures[k] ?? 0) + 1;
+						if (failures[k] >= MAX_TRIES) {
+							delete failures[k];
+							const title = src ? titleOf(src.data) : k;
+							const row = rows.get(k);
+							await putItem(this.db, { ...(row ?? { user_id: p.user_id, source_key: k, group_key: null, title, notes: null, annot_note: null, children: null, pushed_tags: null, payload_hash: null, synced_at: null, removed_at: null }), state: 'failed', reason: msg.slice(0, 500) });
+							gaveUp.push(`${title} (${k}): ${msg.slice(k.length + 2, 300)}`);
+						}
+						await saveFailures();
 					}
 					pending = pending.filter((x) => x !== k);
-					await updatePerson(this.db, p.user_id, { pending: JSON.stringify([...pending, ...retry]) });
-					if (this.client.spent) break;
+					await updatePerson(this.db, p.user_id, { pending: JSON.stringify(pending) });
+					if (this.client.spent || this.d1Spent()) break;
 				}
 			}
-			rep.left = pending.length + retry.length;
+			rep.left = pending.length;
 			if (pending.length) {
-				await updatePerson(this.db, p.user_id, { pending: JSON.stringify([...pending, ...retry]), next_due: this.now() });
-			} else if (retry.length) {
-				await updatePerson(this.db, p.user_id, { pending: JSON.stringify(retry), next_due: nextDue(), last_error: rep.errors[0].slice(0, 500) });
+				await updatePerson(this.db, p.user_id, { pending: JSON.stringify(pending), next_due: this.now() });
 			} else {
-				await updatePerson(this.db, p.user_id, { pending: null, lib_version: target ?? p.lib_version, target_version: null, next_due: nextDue(), last_ok_at: nowIso(), last_error: null });
+				await updatePerson(this.db, p.user_id, { pending: null, lib_version: target ?? p.lib_version, target_version: null, next_due: nextDue(), last_ok_at: nowIso(), last_error: rep.errors[0]?.slice(0, 500) ?? null });
 			}
+			await this.gaveUp(rep, gaveUp);
 		} catch (e) {
 			rep.left = pending.length;
 			if (e instanceof RevokedError) {
 				rep.status = 'revoked';
-				await updatePerson(this.db, p.user_id, { status: 'revoked', stop_reason: `Zotero refused the key: ${e.message}`, key_enc: null, key_hash: null, wake_hash: null, pending: null });
+				await updatePerson(this.db, p.user_id, { status: 'revoked', stop_reason: `Zotero refused the key: ${e.message}`, key_enc: null, key_hash: null, wake_hash: null, pending: null, scan: null });
 				await log(this.db, p.user_id, 'revoked', e.message);
 				await notifyAdmin(this.env, `Zotero sync stopped for ${rep.name}`, [
 					`Zotero refused ${rep.name}'s key (user ${p.user_id}): ${e.message}.`,
@@ -552,8 +699,13 @@ class Run {
 				]);
 				return rep;
 			}
+			// Papers that failed are already saved (failures); what is left to do carries on at the next run.
 			if (e instanceof OutOfBudget || e instanceof ZoteroPause || e instanceof GroupKeyError) {
 				await updatePerson(this.db, p.user_id, { pending: pending.length ? JSON.stringify(pending) : p.pending, next_due: this.now() });
+				if (e instanceof OutOfBudget) {
+					rep.outOfBudget = true;
+					return rep;
+				}
 				throw e;
 			}
 			rep.errors.push(String((e as Error)?.message ?? e));
@@ -563,6 +715,16 @@ class Run {
 		return rep;
 	}
 
+	/** Papers given up on after MAX_TRIES failures: the admin is told once (they are tried again if the person changes them). */
+	private async gaveUp(rep: PersonReport, list: string[]) {
+		if (!list.length) return;
+		rep.failed = list;
+		await log(this.db, rep.userId, 'failed', list.join('\n'));
+		await notifyAdmin(this.env, `Zotero sync: ${list.length} paper${list.length === 1 ? '' : 's'} from ${rep.name} could not be shared`, [
+			`These papers in ${rep.name}'s AMYBO closed failed ${MAX_TRIES} times in a row and are no longer tried (they are tried again if ${rep.name} changes them in Zotero):`,
+			...list,
+		]);
+	}
 	/** One paper: find or make its group copy, then its notes and its highlights note. */
 	private async item(p: PersonRow, key: string, src: ZObj, row: ItemRow | undefined, rep: PersonReport, user: <T>(fn: () => Promise<T>) => Promise<T>, ctx: { ck: string; folders: () => Promise<FolderTree> }) {
 		const U = `/users/${p.user_id}`;
@@ -578,11 +740,15 @@ class Run {
 		const file = async (allowIncoming: boolean) => {
 			const f = await fileInto({ paths, group: await this.groupFolders(), rootCollection: this.env.ZOTERO_GROUP_COLLECTION || null, incomingKey: allowIncoming ? () => this.incoming() : null });
 			unmatched = f.unmatched.length ? JSON.stringify(f.unmatched) : null;
+			if (unmatched && !this.flaggedFolders) {
+				this.flaggedFolders = true;
+				await setMeta(this.db, 'folders_pending', '1');
+			}
 			for (const u of f.unmatched) if (!rep.unmatched.includes(u)) rep.unmatched.push(u);
 			return f.targets;
 		};
 		const title = titleOf(src.data);
-		const base: ItemRow = row ?? { user_id: p.user_id, source_key: src.key, group_key: null, state: 'synced', reason: null, title, notes: null, annot_note: null, children: null, pushed_tags: null, payload_hash: null, synced_at: null, removed_at: null };
+		const base: ItemRow = { ...(row ?? { user_id: p.user_id, source_key: src.key, group_key: null, state: 'synced', reason: null, title, notes: null, annot_note: null, children: null, pushed_tags: null, payload_hash: null, synced_at: null, removed_at: null }), folders: JSON.stringify(folderKeys) };
 		if (src.data.itemType === 'attachment' || src.data.itemType === 'annotation') {
 			await putItem(this.db, { ...base, state: 'skipped', reason: 'a file on its own: nothing but the file to share', title });
 			rep.skipped.push({ key: src.key, title, reason: 'file only' });
@@ -602,6 +768,7 @@ class Run {
 		const srcTags = (src.data.tags ?? []).map((t) => t.tag.trim()).filter(Boolean);
 		let groupKey = '';
 		for (let attempt = 0; ; attempt++) {
+			if (this.wrote) await this.refreshIndex();
 			const match: Match = await findGroupCopy(src, p.user_id, this.G, this.look, row?.group_key);
 			if (match.kind === 'group-deleted') {
 				await putItem(this.db, { ...base, state: 'group-deleted', reason: 'the group copy was deleted in the group: not made again', title, children: JSON.stringify(childKeys) });
@@ -703,6 +870,7 @@ class Run {
 	/** POST new objects to the group, only if the group has not changed since the index was read (else StaleIndex). */
 	private async create(payloads: ZoteroData[]): Promise<string[]> {
 		const gk = this.env.ZOTERO_GROUP_KEY!;
+		if (this.wrote) await this.refreshIndex();
 		let r;
 		try {
 			r = await this.group(() =>
@@ -717,6 +885,7 @@ class Run {
 		}
 		const failed = Object.values(r.data?.failed ?? {});
 		if (failed.length) throw new Error(`Zotero refused a new group item: ${failed[0].code} ${failed[0].message}`);
+		// Safe to move on: the write's If-Unmodified-Since-Version held, so nobody else changed the group in between.
 		if (r.version) this.groupVersion = r.version;
 		const keys = payloads.map((_, i) => r.data?.successful?.[String(i)]?.key ?? r.data?.success?.[String(i)]);
 		if (keys.some((k) => !k)) throw new Error('Zotero did not return a key for a new group item');
@@ -736,7 +905,8 @@ class Run {
 				this.client.request('PUT', `/groups/${this.G}/items/${entry.key}`, gk, { body: { ...payload, key: entry.key, version: entry.version }, headers: { 'If-Unmodified-Since-Version': String(entry.version) } }),
 			);
 			const v = r.version ?? entry.version + 1;
-			this.groupVersion = Math.max(this.groupVersion, v);
+			// Not this.groupVersion: see `wrote`.
+			this.wrote = true;
 			await putIndex(this.db, [{ key: entry.key, version: v, data: { ...entry.data, ...payload, key: entry.key, version: v } }]);
 		} catch (e) {
 			// Changed in the group meanwhile: the next run reads it again and tries then.

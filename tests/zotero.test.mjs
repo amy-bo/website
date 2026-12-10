@@ -977,3 +977,220 @@ test('folders: a 304 still costs one request and reads no folders; a change read
 	assert.equal(w.z.calls.filter((c) => /^\/users\/\d+\/collections\?/.test(c.path)).length, 1, 'the person\'s folders once');
 	assert.equal(w.z.calls.filter((c) => /^\/groups\/\d+\/collections\?/.test(c.path)).length, 1, 'the group\'s folders once');
 });
+
+// ---------- review findings (10 Dec 2026): regression tests ----------
+
+test('review 1: a PUT never moves the indexed group version on; a paper added by hand meanwhile is indexed and linked, not duplicated', async () => {
+	const w = world();
+	await signUp(w);
+	await run(w);
+	// Next run: one of Martin's papers is edited (a PUT to its group copy) and gets a new note (a create after the PUT).
+	w.z.user.edit('5HWMRI4T', { title: 'Edited title of the first paper' });
+	w.z.user.put('NEWNOTE9', { itemType: 'note', parentItem: '5HWMRI4T', note: '<p>A new note.</p>', tags: [], collections: [], relations: {} });
+	// Someone adds a paper to the group by hand just before the PUT, linked to a paper Martin adds later.
+	w.z.beforeWrite = ({ method }) => {
+		assert.equal(method, 'PUT');
+		w.z.group.put('HANDMADE', { itemType: 'journalArticle', title: 'Added by hand in the group before it was in AMYBO closed', DOI: '10.9999/hand.1', tags: [], collections: [], relations: { 'owl:sameAs': core.userItemUri(U, 'LATERPAP') } });
+	};
+	due(w);
+	const r = await run(w);
+	assert.ok(r.people[0].updated.some((u) => u.key === '5HWMRI4T'));
+	assert.equal(r.people[0].notesCreated, 1);
+	assert.ok(w.DB.raw.prepare("SELECT 1 FROM zotero_group_index WHERE group_key = 'HANDMADE'").get(), 'the hand-made item is in the index');
+	assert.ok(Number(w.DB.raw.prepare("SELECT value FROM zotero_meta WHERE name = 'group_version'").get().value) >= w.z.group.objects.get('HANDMADE').version);
+	// Martin then adds that paper to AMYBO closed: linked to the hand-made copy, not made again.
+	addPaper(w, { key: 'LATERPAP', title: 'Added by hand in the group before it was in AMYBO closed', doi: '10.9999/hand.1' });
+	due(w);
+	const r2 = (await run(w)).people[0];
+	assert.equal(r2.created.length, 0);
+	assert.equal(itemRow(w, 'LATERPAP').group_key, 'HANDMADE');
+	assert.equal(groupTops(w).filter((o) => o.data.DOI === '10.9999/hand.1').length, 1);
+});
+
+/** A person with n folders under AMYBO closed, one paper in the last. */
+function manyFolders(w, n) {
+	for (let i = 0; i < n; i++) w.z.addCollection(w.z.user, `FOLD${String(i).padStart(4, '0')}`, `Folder ${i}`, CK);
+	w.z.user.put('DEEPPAPR', { itemType: 'journalArticle', title: 'A paper in the last of many folders', DOI: '10.9999/many.1', tags: [], collections: [`FOLD${String(n - 1).padStart(4, '0')}`], relations: {} });
+}
+
+test('review 2: 40 folders: the first full look spans runs and resumes; after it a change costs a handful of requests', async () => {
+	const w = world();
+	manyFolders(w, 40);
+	await signUp(w);
+	const r1 = await run(w, { budget: 20 });
+	assert.ok(r1.people[0].outOfBudget, 'out of requests part way through the first look');
+	const scan = JSON.parse(person(w).scan);
+	assert.ok(scan.done.length >= 10 && scan.done.length < 41, `progress saved: ${scan.done.length} folders`);
+	for (let i = 0; i < 6 && (person(w).scan || person(w).pending); i++) { due(w); await run(w, { budget: 20 }); }
+	assert.equal(person(w).scan, null);
+	assert.ok(itemRow(w, 'DEEPPAPR')?.group_key, 'the paper in the 40th folder is shared');
+	assert.equal(JSON.parse(person(w).subtree).length, 41);
+	// From now on: a change is found in one request for the whole library, not one per folder.
+	w.z.user.edit('DEEPPAPR', { title: 'A paper in the last of many folders, edited' });
+	w.z.calls.length = 0;
+	due(w);
+	const r = await run(w);
+	assert.ok(r.people[0].updated.some((u) => u.key === 'DEEPPAPR'));
+	const detect = w.z.calls.filter((c) => c.path.startsWith(`/users/${U}/`) && !/itemKey=|\/children/.test(c.path));
+	assert.ok(detect.length <= 3, `detection: ${detect.map((c) => c.path).join(' ')}`);
+});
+
+test('review 2: a change outside AMYBO closed is not activity; a change inside is', async () => {
+	const w = world();
+	await signUp(w);
+	await run(w);
+	w.DB.raw.exec('UPDATE zotero_people SET last_change_at = 1');
+	w.z.addCollection(w.z.user, 'ELSEWHER', 'Not shared', false);
+	w.z.user.put('OTHERPAP', { itemType: 'journalArticle', title: 'A paper elsewhere in the library', tags: [], collections: ['ELSEWHER'], relations: {} });
+	due(w);
+	await run(w);
+	assert.equal(person(w).last_change_at, 1, 'not active: nothing shared changed');
+	addPaper(w);
+	due(w);
+	await run(w);
+	assert.ok(person(w).last_change_at > Date.now() - 60_000, 'active');
+});
+
+test('review 2: one person with a lot to do cannot take the whole run; the others are checked too', async () => {
+	const w = world();
+	await signUp(w);
+	await run(w);
+	for (let i = 0; i < 30; i++) addPaper(w, { key: `LOTS${String(i).padStart(4, '0')}`, title: `Paper number ${i} of a large first sync`, doi: `10.9999/lots.${i}` });
+	w.DB.raw.exec(`UPDATE zotero_people SET last_change_at = ${Date.now()}`);
+	const enc = await core.encryptKey(SECRET, 'Rother0readonly0key00001');
+	const ins = w.DB.raw.prepare("INSERT INTO zotero_people (user_id, username, display_name, key_enc, collection_key, status, lib_version, subtree, next_due, created_at, updated_at) VALUES (?, 'p', 'P', ?, 'COLL0001', 'active', 5, '[\"COLL0001\"]', 0, 'x', 'x')");
+	for (let i = 0; i < 3; i++) ins.run(3000 + i, enc);
+	const asked = [];
+	const fetch = async (url, init) => {
+		const m = /\/users\/(\d+)\//.exec(url);
+		if (m && Number(m[1]) !== U) { asked.push(Number(m[1])); return new Response(null, { status: 304, headers: { 'Last-Modified-Version': '5' } }); }
+		return w.z.fetch(url, init);
+	};
+	due(w);
+	const r = await runZoteroSync(w.env, { fetch, budget: 30 });
+	assert.equal(r.people[0].userId, U, 'the busy person first');
+	assert.ok(r.people[0].left > 0, 'with work left over');
+	assert.deepEqual(asked, [3000, 3001, 3002], 'and everyone else still checked');
+});
+
+/** A paper in AMYBO closed with one note of its own (addPaper reuses its children's keys). */
+function paperWithNote(w, key, title) {
+	w.z.user.put(key, { itemType: 'journalArticle', title, DOI: `10.9999/${key.toLowerCase()}`, date: '2026', creators: [], tags: [], collections: [CK], relations: {} });
+	w.z.user.put(`N${key.slice(1)}`, { itemType: 'note', parentItem: key, note: `<p>Notes on ${title}.</p>`, tags: [], collections: [], relations: {} });
+}
+
+test('review 3: a paper that keeps failing is given up on after 5 tries (admin told once); new papers keep syncing meanwhile', async () => {
+	const w = world();
+	await signUp(w);
+	await run(w);
+	paperWithNote(w, 'BADPAPR1', 'A paper whose notes cannot be read');
+	let tries = 0;
+	const fetch = async (url, init) => {
+		if (url.includes('/items/BADPAPR1/children')) { tries++; return new Response('Bad request', { status: 400 }); }
+		return w.z.fetch(url, init);
+	};
+	due(w);
+	await runZoteroSync(w.env, { fetch });
+	assert.equal(tries, 1);
+	assert.deepEqual(JSON.parse(person(w).failures), { BADPAPR1: 1 });
+	assert.equal(person(w).pending, null, 'not blocking: nothing pending');
+	// A new paper arrives meanwhile: found and shared at the next check, alongside the retry.
+	paperWithNote(w, 'GOODPAP1', 'A good paper added after the bad one');
+	due(w);
+	const r2 = (await runZoteroSync(w.env, { fetch })).people[0];
+	assert.ok(r2.created.some((c) => c.key === 'GOODPAP1'));
+	assert.equal(tries, 2);
+	for (let i = 0; i < 5; i++) { due(w); await runZoteroSync(w.env, { fetch }); }
+	assert.equal(tries, 5, 'five tries, then no more');
+	assert.equal(person(w).failures, null);
+	assert.equal(itemRow(w, 'BADPAPR1').state, 'failed');
+	const mail = outbox(w).filter((m) => /could not be shared/.test(m.subject));
+	assert.equal(mail.length, 1);
+	assert.match(mail[0].text_body, /A paper whose notes cannot be read \(BADPAPR1\)/);
+	// Changed by the person: tried again.
+	w.z.user.edit('BADPAPR1', { title: 'A paper whose notes cannot be read, edited' });
+	due(w);
+	await runZoteroSync(w.env, { fetch });
+	assert.equal(tries, 6);
+});
+
+test('review 5: a paper that failed is still retried when the run is then cut short (Zotero asks us to wait)', async () => {
+	const w = world();
+	await signUp(w);
+	await run(w);
+	paperWithNote(w, 'BADPAPR2', 'A paper that fails once in this run');
+	paperWithNote(w, 'PAUSEPAP', 'A paper during which Zotero asks us to wait');
+	let bad = 0, paused = false;
+	const fetch = async (url, init) => {
+		if (url.includes('/items/BADPAPR2/children')) { bad++; if (bad === 1) return new Response('Bad request', { status: 400 }); }
+		if (url.includes('/items/PAUSEPAP/children') && !paused) { paused = true; return new Response('Too many requests', { status: 429, headers: { 'retry-after': '1' } }); }
+		return w.z.fetch(url, init);
+	};
+	due(w);
+	await runZoteroSync(w.env, { fetch });
+	assert.ok(paused);
+	assert.deepEqual(JSON.parse(person(w).failures), { BADPAPR2: 1 }, 'the failure is kept');
+	w.DB.raw.exec("DELETE FROM zotero_meta WHERE name = 'pause_until'");
+	due(w);
+	await runZoteroSync(w.env, { fetch });
+	assert.equal(bad, 2, 'tried again');
+	assert.ok(itemRow(w, 'BADPAPR2').group_key);
+	assert.ok(itemRow(w, 'PAUSEPAP').group_key);
+	assert.equal(person(w).failures, null);
+});
+
+test('review 6: an unmatched folder is reported even when the run that filed it is cut short', async () => {
+	const w = folderWorld();
+	await signUp(w);
+	paper(w, 'PAPZZ0A1', ['ZZTEST01']);
+	paper(w, 'PAPZZ0A2', ['ZZTEST01']);
+	let paused = false, posts = 0;
+	const fetch = async (url, init) => {
+		// The second paper's create: Zotero asks us to wait.
+		if (/\/groups\/\d+\/items$/.test(new URL(url).pathname) && (init?.method ?? 'GET') === 'POST' && ++posts === 2) {
+			paused = true;
+			return new Response('Too many requests', { status: 429, headers: { 'retry-after': '1' } });
+		}
+		return w.z.fetch(url, init);
+	};
+	await runZoteroSync(w.env, { fetch });
+	assert.ok(paused, 'the run was cut short');
+	assert.equal([itemRow(w, 'PAPZZ0A1'), itemRow(w, 'PAPZZ0A2')].filter((r) => r?.unmatched).length, 1, 'one paper filed before the pause');
+	assert.equal(outbox(w).filter((m) => /no match/.test(m.subject)).length, 1, 'reported anyway');
+});
+
+test('review 4: the run lock is dropped even when D1 fails in the final clean-up', async () => {
+	const w = world();
+	await signUp(w);
+	w.z.backoffOnce = 30; // so the clean-up writes pause_until
+	const prepare = w.DB.prepare.bind(w.DB);
+	w.DB.prepare = (q) => {
+		if (/INSERT INTO zotero_meta \(name, value\) VALUES \(\?, \?\)/.test(q)) throw new Error('D1 is down');
+		return prepare(q);
+	};
+	await assert.rejects(run(w), /D1 is down/);
+	w.DB.prepare = prepare;
+	assert.equal(w.DB.raw.prepare("SELECT value FROM zotero_meta WHERE name = 'run_lock'").get(), undefined, 'no lock left behind');
+});
+
+test('review 4: D1 queries a run are counted and capped; the work carries on next run', async () => {
+	const w = world();
+	await signUp(w);
+	await run(w);
+	for (let i = 0; i < 12; i++) addPaper(w, { key: `DONE${String(i).padStart(4, '0')}`, title: `Paper number ${i} for the D1 cap`, doi: `10.9999/d1.${i}` });
+	w.env.ZOTERO_MAX_D1 = '40';
+	due(w);
+	const r = await run(w);
+	assert.ok(r.d1 < 250, `D1 queries: ${r.d1}`);
+	assert.ok(r.people[0].left > 0, 'stopped with work left');
+	for (let i = 0; i < 10 && person(w).pending; i++) { due(w); await run(w); }
+	assert.equal(person(w).pending, null);
+	for (let i = 0; i < 12; i++) assert.ok(itemRow(w, `DONE${String(i).padStart(4, '0')}`).group_key);
+	delete w.env.ZOTERO_MAX_D1;
+	// Without the cap, a first sync of Martin's five papers plus 12 new ones: well under 1,000.
+	const w2 = world();
+	await signUp(w2);
+	for (let i = 0; i < 12; i++) addPaper(w2, { key: `DTWO${String(i).padStart(4, '0')}`, title: `Paper number ${i} for the D1 count`, doi: `10.9999/d2.${i}` });
+	const r2 = await run(w2, { budget: 500 });
+	assert.ok(r2.d1 < 700, `D1 queries for a first sync of 17 papers: ${r2.d1}`);
+});

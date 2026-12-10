@@ -8,3 +8,11 @@
 -- ("Fermentation › Yeast"), or NULL: what the admin is told about, and the person's status page shows.
 ALTER TABLE zotero_items ADD COLUMN folders TEXT;
 ALTER TABLE zotero_items ADD COLUMN unmatched TEXT;
+
+-- zotero_people (findings from review, 10 Dec 2026):
+-- subtree: JSON array of the person's folder keys under AMYBO closed at the last check (a folder new there is listed).
+-- scan: a first full look at the folders, saved as it goes ({ target, done, members }), so it can span runs.
+-- failures: JSON { "<paper key>": tries }: a paper failing 5 checks in a row is given up on (state 'failed', admin told).
+ALTER TABLE zotero_people ADD COLUMN subtree TEXT;
+ALTER TABLE zotero_people ADD COLUMN scan TEXT;
+ALTER TABLE zotero_people ADD COLUMN failures TEXT;

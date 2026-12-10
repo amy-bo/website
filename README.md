@@ -146,8 +146,12 @@ quiet week), until they press Stop on that page or delete the key at zotero.org.
   matches it; papers already in Incoming are not moved. Folders are set when the copy is made and, when the person moves
   the paper (its folders changed, `zotero_items.folders`, migration `0021`), the newly matching folder is added. Nothing
   is ever taken out of a group folder, and a copy already filed in the group does not also go into Incoming. Papers
-  directly in AMYBO closed go to `ZOTERO_GROUP_COLLECTION` if set, else stay unfiled. A 304 reads no folders; a change
-  reads the person's folder list once, plus each sub-folder's changes and keys.
+  directly in AMYBO closed go to `ZOTERO_GROUP_COLLECTION` if set, else stay unfiled. A 304 reads no folders. Changes are found with one
+  `items?since=` request for the whole library (plus `deleted?since=`), filtered to the folders under AMYBO closed;
+  only the first look (or a folder new under it) lists folders one by one, saved as it goes so it can span runs.
+- **Limits per run:** `ZOTERO_MAX_REQUESTS` Zotero requests (one person gets at most 60% of what is left while others
+  wait) and `ZOTERO_MAX_D1` D1 queries (default 700, inside Workers Paid's 1,000). A paper failing 5 checks in a row is
+  given up on (state `failed`, admin emailed once) until the person changes it.
 - **What goes:** item fields, creators, abstract, DOI, tags, child notes, and PDF highlights and comments as one child
   note. Every copy gets the tag `Closed Access`. **Never** files or attachments (not read, never sent).
 - **No duplicates:** an existing group copy is found by the earlier mapping, by `owl:sameAs` on the My Library item (what a
