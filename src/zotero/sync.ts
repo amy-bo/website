@@ -131,8 +131,8 @@ export function otherMembers(d: GroupData, amyboUid?: number): number[] {
  */
 export function groupGate(d: GroupData, amyboUid?: number): string | null {
 	const why: string[] = [];
-	if (d.type !== 'Private' || d.libraryReading !== 'members') why.push('is public (set Group Type to Private Membership)');
-	if (d.fileEditing !== 'none') why.push('allows files (set File Editing to "No one")');
+	if (d.type !== 'Private' || d.libraryReading !== 'members') why.push('is public (in Library Settings, set Group Type to Private and Library Reading to Any group member)');
+	if (d.fileEditing !== 'none') why.push('allows files (in Library Settings, set File Editing to "No group file storage")');
 	if (otherMembers(d, amyboUid).length) why.push('has other members in it (only the owner and the AMYBO account may be in it)');
 	return why.length ? why.join(' and ') : null;
 }
