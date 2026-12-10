@@ -36,7 +36,7 @@ ZOTERO_DORMANT_AFTER_DAYS = "7"
 ZOTERO_PUSH = "false"
 # The no-key way: the AMYBO Zotero account's user name. Empty: off (no groups looked for, none synced). The sign-up page
 # reads it from here at build time and shows the no-key way only when it is set (the NoKeyWay component).
-ZOTERO_AMYBO_ACCOUNT = ""
+ZOTERO_AMYBO_ACCOUNT = "AMYBOsync"
 
 # ZoteroStream (workers/cron/stream.ts): holds the connection to wss://stream.zotero.org when ZOTERO_PUSH = "true".
 # SQLite-backed, as the Workers Free plan requires. Declared even while push is off: the class is exported by index.ts,
