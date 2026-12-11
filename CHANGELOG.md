@@ -4,7 +4,7 @@ Done work on amybo.org, newest first. Open work is in [TODO.md](TODO.md).
 
 ## 2026-12-11
 
-- [x] **TODO tidied after the events** — The Glasgow lecture item is closed (the lecture ran on 25 November with live polling); the London event items that only applied before 13 November (dinner instructions, tour hosts, event facts, programme) are marked moot; the forum feed is confirmed working on Cloudflare, leaving only how to keep it fresh between deploys.
+- [x] **TODO tidied after the events** — The Glasgow lecture item is closed (the lecture ran on 25 November with live polling); the London event items that only applied before 13 November (dinner instructions, tour hosts, event facts, programme) are marked moot; the forum feed is confirmed working on Cloudflare, leaving only how to keep it fresh between deploys. electroPioreactor PRs #37–#39 are merged (#37 with the SEM/EDX and WDS explanations), so their items are closed.
 
 ## 2026-11-25
 
