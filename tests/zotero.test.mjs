@@ -146,7 +146,7 @@ test('highlighted text is capped per highlight and per paper; comments and pages
 	assert.equal(quoted.reduce((a, b) => a + b, 0), core.QUOTE_WORDS_PAPER);
 	assert.match(html, /\[Highlight \(p\. 7\)\]/);
 	assert.match(html, /<p>c7<\/p>/);
-	assert.match(html, /shortened to keep within copyright/);
+	assert.doesNotMatch(html, /copyright/i);
 	const small = { capped: true };
 	core.annotationsNote([{ key: 'S', data: { itemType: 'annotation', annotationType: 'highlight', annotationText: 'short quote', annotationSortIndex: '1' } }], 'Alex', small);
 	assert.equal(small.capped, false);

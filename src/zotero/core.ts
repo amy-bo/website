@@ -344,11 +344,7 @@ export interface Annotation {
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const para = (s: string) => s.split(/\n+/).map((l) => l.trim()).filter(Boolean).map((l) => `<p>${esc(l)}</p>`).join('');
 
-/**
- * Quoted text from a closed-access paper is kept short, so the public group never rebuilds the paper: UK fair dealing
- * for quotation (CDPA s.30(1ZA)) allows only as much as the purpose needs, with acknowledgement (the note sits on the
- * paper's own record). The limits sit well inside the STM permissions guidelines (400 words per extract, 800 per article).
- */
+/** Quoted highlight text is kept short. */
 export const QUOTE_WORDS_EACH = 50;
 export const QUOTE_WORDS_PAPER = 300;
 const words = (s: string) => s.split(/\s+/).filter(Boolean);
@@ -386,8 +382,7 @@ export function annotationsNote(annotations: Annotation[], who: string, out?: { 
 	}
 	if (out) out.capped = capped;
 	if (!parts.length) return null;
-	const note = capped ? `<p><em>Quotes are shortened to keep within copyright: see the paper itself for the full text.</em></p>` : '';
-	return `<div data-schema-version="9"><h1>Highlights and comments</h1>${parts.join('')}${note}<p><em>Copied automatically from ${esc(who)}'s Zotero by amybo.org. Edit them there: changes here are overwritten.</em></p></div>`;
+	return `<div data-schema-version="9"><h1>Highlights and comments</h1>${parts.join('')}<p><em>Copied automatically from ${esc(who)}'s Zotero by amybo.org. Edit them there: changes here are overwritten.</em></p></div>`;
 }
 
 // ---------- keys at rest ----------
