@@ -135,6 +135,23 @@ test('highlights and comments become one text note, in reading order, escaped; n
 	assert.equal(core.annotationsNote([], 'Alex'), null);
 });
 
+test('highlighted text is capped per highlight and per paper; comments and pages kept; capped is reported', () => {
+	const long = Array.from({ length: 80 }, (_, i) => `w${i}`).join(' ');
+	const hl = (k, i) => ({ key: k, data: { itemType: 'annotation', annotationType: 'highlight', annotationText: long, annotationComment: `c${i}`, annotationPageLabel: String(i), annotationSortIndex: String(i).padStart(5, '0') } });
+	const out = { capped: false };
+	const html = core.annotationsNote(Array.from({ length: 8 }, (_, i) => hl(`K${i}`, i)), 'Alex', out);
+	assert.equal(out.capped, true);
+	const quoted = [...html.matchAll(/“([^”]*)”/g)].map((m) => m[1].replace(' …', '').split(' ').length);
+	assert.ok(quoted.every((n) => n <= core.QUOTE_WORDS_EACH));
+	assert.equal(quoted.reduce((a, b) => a + b, 0), core.QUOTE_WORDS_PAPER);
+	assert.match(html, /\[Highlight \(p\. 7\)\]/);
+	assert.match(html, /<p>c7<\/p>/);
+	assert.match(html, /shortened to keep within copyright/);
+	const small = { capped: true };
+	core.annotationsNote([{ key: 'S', data: { itemType: 'annotation', annotationType: 'highlight', annotationText: 'short quote', annotationSortIndex: '1' } }], 'Alex', small);
+	assert.equal(small.capped, false);
+});
+
 // ---------- duplicate detection ----------
 
 function lookupFrom(objs) {

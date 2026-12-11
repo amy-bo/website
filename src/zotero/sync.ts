@@ -17,7 +17,7 @@ import { sendEmail } from '../../eventsandeye/src/email';
 import { type Env as EventsEnv, notifyEmail } from '../../eventsandeye/src/env';
 import { DryRunRefused, OutOfBudget, ZoteroClient, ZoteroHttpError, ZoteroPause, writeToken } from './api';
 import {
-	annotationsNote, type Annotation, COLLECTION_NAME, decryptKey, differs, findGroupCopy, type GroupEntry, groupKeysFromRelations, hashHex, canon,
+	annotationsNote, QUOTE_WORDS_EACH, QUOTE_WORDS_PAPER, type Annotation, COLLECTION_NAME, decryptKey, differs, findGroupCopy, type GroupEntry, groupKeysFromRelations, hashHex, canon,
 	isGroupSource, mapItem, mapNote, type Match, sourceItemUri, type ZoteroData,
 } from './core';
 import { type FolderTree, fileInto, findFolderByName, folderTree, matchFolder, pathUnder, readPath, subtree } from './folders';
@@ -1215,7 +1215,10 @@ class Run {
 
 		// Highlights and comments, as one note.
 		let annotNote = row?.annot_note ?? null;
-		const html = annotationsNote(annotations, p.display_name || p.username || 'a member');
+		const who = p.display_name || p.username || 'a member';
+		const cut = { capped: false };
+		const html = annotationsNote(annotations, who, cut);
+		let wroteNote = false;
 		if (html) {
 			const payload: ZoteroData = { itemType: 'note', parentItem: groupKey, note: html, tags: [], collections: [], relations: {} };
 			const existing = annotNote ? await this.look.byKey(annotNote) : undefined;
@@ -1224,10 +1227,18 @@ class Run {
 				if (differs(next, existing.data)) {
 					await this.put(existing, next);
 					rep.highlightNotes++;
+					wroteNote = true;
 				}
 			} else if (!annotNote) {
 				annotNote = (await this.create([payload]))[0];
 				rep.highlightNotes++;
+				wroteNote = true;
+			}
+			if (wroteNote && cut.capped) {
+				await notifyAdmin(this.env, `Zotero sync: highlights shortened on a paper from ${who}`, [
+					`Paper: ${title}`,
+					`The highlighted text on this paper went over the copyright limits (${QUOTE_WORDS_EACH} words a highlight, ${QUOTE_WORDS_PAPER} a paper), so the quotes in the AMYBO group were shortened. Comments and page numbers are kept in full.`,
+				]);
 			}
 		}
 		await putItem(this.db, { ...base, group_key: groupKey, state: 'synced', reason: null, title, children: JSON.stringify(childKeys), pushed_tags: JSON.stringify(srcTags), synced_at: nowIso(), removed_at: null, notes: JSON.stringify(noteMap), annot_note: annotNote, payload_hash: await hashHex(canon(src.data)), folders: JSON.stringify(folderKeys), unmatched });

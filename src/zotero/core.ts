@@ -345,10 +345,22 @@ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 const para = (s: string) => s.split(/\n+/).map((l) => l.trim()).filter(Boolean).map((l) => `<p>${esc(l)}</p>`).join('');
 
 /**
- * One note holding every highlight and comment on the paper's attachments, in reading order, as text only (no images,
- * no file). Null when there are none.
+ * Quoted text from a closed-access paper is kept short, so the public group never rebuilds the paper: UK fair dealing
+ * for quotation (CDPA s.30(1ZA)) allows only as much as the purpose needs, with acknowledgement (the note sits on the
+ * paper's own record). The limits sit well inside the STM permissions guidelines (400 words per extract, 800 per article).
  */
-export function annotationsNote(annotations: Annotation[], who: string): string | null {
+export const QUOTE_WORDS_EACH = 50;
+export const QUOTE_WORDS_PAPER = 300;
+const words = (s: string) => s.split(/\s+/).filter(Boolean);
+
+/**
+ * One note holding every highlight and comment on the paper's attachments, in reading order, as text only (no images,
+ * no file). Null when there are none. Highlighted text is capped (QUOTE_WORDS_EACH, QUOTE_WORDS_PAPER); comments and
+ * page numbers are kept in full. `out.capped` says whether any text was cut.
+ */
+export function annotationsNote(annotations: Annotation[], who: string, out?: { capped: boolean }): string | null {
+	let left = QUOTE_WORDS_PAPER;
+	let capped = false;
 	const list = annotations
 		.filter((a) => a.data.itemType === 'annotation' && !a.data.deleted)
 		.sort((a, b) => String(a.data.annotationSortIndex ?? '').localeCompare(String(b.data.annotationSortIndex ?? '')));
@@ -361,12 +373,21 @@ export function annotationsNote(annotations: Annotation[], who: string): string 
 		const tags = tagNames(d.tags);
 		const tagLine = tags.length ? `<p>Tags: ${esc(tags.join(', '))}</p>` : '';
 		const type = d.annotationType ?? 'highlight';
-		if ((type === 'highlight' || type === 'underline') && text) parts.push(`<blockquote><p>“${esc(text)}”${page}</p></blockquote>${para(comment)}${tagLine}`);
+		if ((type === 'highlight' || type === 'underline') && text) {
+			const w = words(text);
+			const n = Math.min(w.length, QUOTE_WORDS_EACH, left);
+			left -= n;
+			if (n < w.length) capped = true;
+			if (n > 0) parts.push(`<blockquote><p>“${esc(w.slice(0, n).join(' '))}${n < w.length ? ' …' : ''}”${page}</p></blockquote>${para(comment)}${tagLine}`);
+			else parts.push(`<p>[Highlight${page}]</p>${para(comment)}${tagLine}`);
+		}
 		else if (type === 'image' || type === 'ink') parts.push(`<p>[${type === 'ink' ? 'Drawing' : 'Picture'}${page}]</p>${para(comment)}${tagLine}`);
 		else if (comment) parts.push(`${para(comment)}${page ? `<p>${page.trim()}</p>` : ''}${tagLine}`);
 	}
+	if (out) out.capped = capped;
 	if (!parts.length) return null;
-	return `<div data-schema-version="9"><h1>Highlights and comments</h1>${parts.join('')}<p><em>Copied automatically from ${esc(who)}'s Zotero by amybo.org. Edit them there: changes here are overwritten.</em></p></div>`;
+	const note = capped ? `<p><em>Quotes are shortened to keep within copyright: see the paper itself for the full text.</em></p>` : '';
+	return `<div data-schema-version="9"><h1>Highlights and comments</h1>${parts.join('')}${note}<p><em>Copied automatically from ${esc(who)}'s Zotero by amybo.org. Edit them there: changes here are overwritten.</em></p></div>`;
 }
 
 // ---------- keys at rest ----------
