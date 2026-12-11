@@ -11,7 +11,7 @@ import { FakeZotero, Library } from './helpers/zotero-fake.mjs';
 
 register('./helpers/ts-resolve.mjs', import.meta.url);
 const core = await import('../src/zotero/core.ts');
-const { runZoteroSync, schedule, isActive, isDormant, intervalMs, groupGate } = await import('../src/zotero/sync.ts');
+const { runZoteroSync, schedule, isActive, isDormant, intervalMs, groupGate, fixNoteHtml } = await import('../src/zotero/sync.ts');
 const server = await import('../src/zotero/server.ts');
 const wl = await import('../src/zotero/wake-link.ts');
 const F = await import('../src/zotero/folders.ts');
@@ -22,6 +22,9 @@ const U = FX.userId, G = FX.groupId, CK = FX.collection.key;
 const USER_KEY = 'Ruser0readonly0key000001', WRITE_KEY = 'Wuser0write0key000000001', GROUP_KEY = 'Ggroup0write0key00000001';
 const SECRET = ['unit', 'test', 'only'].join('-').repeat(4);
 const READ_ONLY = { user: { library: true, notes: true, files: false, write: false } };
+
+// The AMYBO Zotero group: public, with the people who may share papers in it (members only).
+const AMYBO_GROUP = (extra = []) => ({ name: 'AMYBO', type: 'PublicOpen', libraryReading: 'all', owner: 1, admins: [], members: [U, 8000001, ...extra] });
 
 function world() {
 	const z = new FakeZotero({
@@ -34,6 +37,7 @@ function world() {
 		group: new Library('group', G, FX.group, FX.groupVersion),
 		collections: [FX.collection],
 	});
+	z.group.meta = AMYBO_GROUP();
 	const DB = d1();
 	for (const f of readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort()) DB.raw.exec(readFileSync(new URL(f, MIGRATIONS), 'utf8'));
 	const env = { DB, DEV_MODE: 'true', TOKEN_SECRET: 'unit-'.repeat(8), NOTIFY_EMAIL: 'hello@amybo.org', SITE_URL: 'https://amybo.org', ZOTERO_GROUP_ID: String(G), ZOTERO_GROUP_KEY: GROUP_KEY, ZOTERO_KEY_SECRET: SECRET, ZOTERO_DISCOVER: 'false' };
@@ -133,6 +137,23 @@ test('highlights and comments become one text note, in reading order, escaped; n
 	assert.match(html, /Tags: x/);
 	assert.match(html, /Alex's Zotero/);
 	assert.equal(core.annotationsNote([], 'Alex'), null);
+});
+
+test('highlighted text is capped per highlight and per paper; comments and pages kept; capped is reported', () => {
+	const long = Array.from({ length: 80 }, (_, i) => `w${i}`).join(' ');
+	const hl = (k, i) => ({ key: k, data: { itemType: 'annotation', annotationType: 'highlight', annotationText: long, annotationComment: `c${i}`, annotationPageLabel: String(i), annotationSortIndex: String(i).padStart(5, '0') } });
+	const out = { capped: false };
+	const html = core.annotationsNote(Array.from({ length: 8 }, (_, i) => hl(`K${i}`, i)), 'Alex', out);
+	assert.equal(out.capped, true);
+	const quoted = [...html.matchAll(/“([^”]*)”/g)].map((m) => m[1].replace(' …', '').split(' ').length);
+	assert.ok(quoted.every((n) => n <= core.QUOTE_WORDS_EACH));
+	assert.equal(quoted.reduce((a, b) => a + b, 0), core.QUOTE_WORDS_PAPER);
+	assert.match(html, /\[Highlight \(p\. 7\)\]/);
+	assert.match(html, /<p>c7<\/p>/);
+	assert.doesNotMatch(html, /copyright/i);
+	const small = { capped: true };
+	core.annotationsNote([{ key: 'S', data: { itemType: 'annotation', annotationType: 'highlight', annotationText: 'short quote', annotationSortIndex: '1' } }], 'Alex', small);
+	assert.equal(small.capped, false);
 });
 
 // ---------- duplicate detection ----------
@@ -1267,6 +1288,7 @@ function groupWorld(meta = {}) {
 	z.addCollection(own, 'OZZTEST1', 'zz sync test');
 	z.addCollection(z.group, 'GFERM001', 'Fermentation');
 	z.addCollection(z.group, 'GYEAST01', 'Yeast', 'GFERM001');
+	z.group.meta = AMYBO_GROUP();
 	const w0 = world();
 	return { ...w0, z, own };
 }
@@ -1580,7 +1602,7 @@ test('no key: the gate is checked again before each sync, once a run, from the l
 	assert.equal(w.z.calls.filter((c) => c.path === `/groups/${OWN}`).length, 1, 'one read of the group');
 	assert.equal(r.people[0].status, 'refused');
 	assert.equal(personRow(w, -OWN).status, 'refused');
-	assert.ok(!w.z.calls.some((c) => c.path.startsWith(`/groups/${OWN}/items`)), 'nothing read from it');
+	assert.ok(!w.z.calls.some((c) => c.method === 'GET' && c.path.startsWith(`/groups/${OWN}/items`)), 'nothing read from it');
 	assert.ok(!groupTops(w).some((o) => o.data.title === 'Group paper OPAPER02'));
 	const told = () => outbox(w).filter((m) => /No longer synced: .*group 7000001.*has other members/.test(m.text_body)).length;
 	assert.equal(told(), 1);
@@ -1682,4 +1704,531 @@ test('a group-item URI is looked up without LIKE (D1 refuses LIKE patterns over 
 	assert.ok(sql.some((q) => /instr\(same_as, \?\)/.test(q)), 'looked up by its sameAs');
 	assert.ok(!sql.some((q) => /same_as LIKE/.test(q)));
 	assert.ok(`"http://zotero.org/groups/${OWN}/items/OPAPER01"`.length + 2 > 50, 'longer than D1 allows a LIKE pattern');
+});
+
+// ---------- the no-key way: a note in a refused group tells its owner what to change (10 Dec 2026) ----------
+
+/** The AMYBO account's key may write to the groups it is in (Default Group Permissions Read/Write). */
+const canWrite = (w) => (w.z.keys[GROUP_KEY].access.groups.all.write = true);
+/** What the AMYBO account made in a library. */
+const amyboMade = (lib) => [...lib.objects.values()].filter((o) => o.createdBy === AMYBO_UID);
+const noteCopies = (w) => [...w.z.group.objects.values()].filter((o) => /AMYBO can.t sync|made by the AMYBO account/.test(o.data.note ?? ''));
+const notesMeta = (w) => JSON.parse(w.DB.raw.prepare("SELECT value FROM zotero_meta WHERE name = 'nokey_notes'").get()?.value ?? '{}');
+
+test('no key: the fix-it note: plain words and the group\'s own settings links', () => {
+	const files = fixNoteHtml(OWN, ['files'], 'AMYBOsync');
+	assert.match(files, /^<h1>AMYBO can’t sync this group yet<\/h1>/);
+	assert.match(files, /needs one change first/);
+	assert.match(files, /<a href="https:\/\/www\.zotero\.org\/groups\/7000001\/settings\/library">Library Settings<\/a>, set File Editing to “No group file storage”/);
+	assert.match(files, /disappear by itself within the hour/);
+	assert.doesNotMatch(files, /settings\/members/);
+	const all = fixNoteHtml(OWN, ['public', 'files', 'members'], 'AMYBOsync');
+	assert.match(all, /a few changes first/);
+	assert.match(all, /set Group Type to Private and Library Reading to Any group member/);
+	assert.match(all, /<a href="https:\/\/www\.zotero\.org\/groups\/7000001\/settings\/members">Members Settings<\/a>, remove everyone except you and AMYBOsync\./);
+	assert.equal((all.match(/<li>/g) ?? []).length, 3);
+	assert.match(fixNoteHtml(OWN, ['members']), /except you and the AMYBO account/);
+	assert.match(fixNoteHtml(OWN, ['members'], '<b>'), /except you and &lt;b&gt;/);
+});
+
+test('no key: a refused group gets one note; not written again while unchanged, updated when the reasons change, deleted once fixed before anything syncs', async () => {
+	const w = noKeyWorld([[OWN, { fileEditing: 'members' }]]);
+	canWrite(w);
+	ownPaper(w, 'OPAPER01', []);
+	const r = await run(w);
+	assert.deepEqual(r.discovered.refused.map((g) => [g.id, g.noteError]), [[OWN, null]]);
+	const [note] = amyboMade(w.own);
+	assert.equal(amyboMade(w.own).length, 1);
+	assert.equal(note.data.itemType, 'note');
+	assert.equal(note.data.parentItem, undefined, 'a standalone note at the top of the group');
+	assert.match(note.data.note, /settings\/library">Library Settings<\/a>, set File Editing/);
+	assert.ok(w.z.writes.some((x) => x.path === `/groups/${OWN}/items` && /^[0-9a-f]{32}$/.test(x.headers['zotero-write-token'])), 'with a write token');
+	assert.match(outbox(w).find((m) => /groups shared/.test(m.subject)).text_body, /group 7000001.*allows files.*A note telling the owner how to fix it was left in their group\./);
+	assert.deepEqual(Object.keys(notesMeta(w)), [String(OWN)]);
+	// The next look, nothing changed: not written again.
+	rediscover(w);
+	w.z.calls.length = 0;
+	await run(w);
+	assert.ok(!w.z.calls.some((c) => c.method !== 'GET' && c.path.startsWith(`/groups/${OWN}/`)), 'no write');
+	assert.equal(w.own.objects.get(note.key).version, note.version);
+	// Someone else added as well: the same note, brought up to date at its version.
+	w.own.meta.members = [AMYBO_UID, 8000002];
+	rediscover(w);
+	await run(w);
+	assert.deepEqual(amyboMade(w.own).map((o) => o.key), [note.key], 'updated in place, not a second note');
+	const updated = w.own.objects.get(note.key);
+	assert.ok(updated.version > note.version);
+	assert.match(updated.data.note, /settings\/members">Members Settings<\/a>, remove everyone except you and amybo\./);
+	assert.match(updated.data.note, /File Editing/);
+	const upd = w.z.writes.at(-1);
+	assert.deepEqual([upd.body[0].key, upd.body[0].version], [note.key, note.version]);
+	// Fixed: the note is deleted (at its version) before the group is read, and syncing starts.
+	w.own.meta.fileEditing = 'none';
+	w.own.meta.members = [AMYBO_UID];
+	rediscover(w);
+	w.z.calls.length = 0;
+	const r4 = await run(w);
+	assert.deepEqual(r4.discovered.added, [OWN]);
+	assert.ok(!w.own.objects.has(note.key), 'the note is gone');
+	const del = w.z.calls.findIndex((c) => c.method === 'DELETE' && c.path === `/groups/${OWN}/items/${note.key}`);
+	assert.ok(del >= 0);
+	assert.ok(del < w.z.calls.findIndex((c) => c.method === 'GET' && c.path.startsWith(`/groups/${OWN}/items`)), 'deleted before syncing starts');
+	assert.deepEqual(r4.people.find((p) => p.userId === -OWN).created.map((c) => c.key), ['OPAPER01']);
+	assert.deepEqual(noteCopies(w), [], 'never copied into the AMYBO group');
+	assert.deepEqual(notesMeta(w), {});
+});
+
+test('no key: a group refused by the re-check before a sync gets the note too, and the admin hears it was left', async () => {
+	const w = noKeyWorld([[OWN, {}]]);
+	canWrite(w);
+	ownPaper(w, 'OPAPER01', []);
+	await run(w);
+	w.own.meta.members = [AMYBO_UID, 8000002];
+	ownPaper(w, 'OPAPER02', []);
+	due(w);
+	const r = await run(w);
+	assert.equal(r.people[0].status, 'refused');
+	const notes = amyboMade(w.own);
+	assert.equal(notes.length, 1);
+	assert.match(notes[0].data.note, /Members Settings/);
+	assert.match(outbox(w).find((m) => /No longer synced/.test(m.text_body)).text_body, /has other members in it.*A note telling the owner how to fix it was left in their group\./);
+	assert.deepEqual(noteCopies(w), []);
+});
+
+test('no key: nothing the AMYBO account made in a group is synced: known by who made it, or by the note\'s key', async () => {
+	const w = noKeyWorld([[OWN, {}]]);
+	canWrite(w);
+	ownPaper(w, 'OPAPER01', []);
+	// One the AMYBO account made (createdByUser), and the account's last note, whose delete keeps failing (known by key).
+	w.own.put('AMYNOTE1', { itemType: 'note', note: '<p>made by the AMYBO account</p>', tags: [], collections: [], relations: {} }).createdBy = AMYBO_UID;
+	const kept = w.own.put('AMYNOTE2', { itemType: 'note', note: '<h1>AMYBO can’t sync this group yet</h1>', tags: [], collections: [], relations: {} });
+	w.DB.raw.prepare("INSERT INTO zotero_meta (name, value) VALUES ('nokey_notes', ?)").run(JSON.stringify({ [OWN]: { why: 'files', key: 'AMYNOTE2', version: kept.version } }));
+	const f = w.z.fetch;
+	w.z.fetch = (url, init) => (init?.method === 'DELETE' ? Promise.resolve(new Response('Server error', { status: 500 })) : f(url, init));
+	const r = await run(w);
+	const p = r.people.find((x) => x.userId === -OWN);
+	assert.deepEqual(p.created.map((c) => c.key), ['OPAPER01'], 'only the paper (first full look: keys only)');
+	assert.deepEqual(p.errors, [], 'a note that could not be deleted is not an error of the run');
+	assert.deepEqual(noteCopies(w), []);
+	assert.equal(notesMeta(w)[OWN].key, 'AMYNOTE2', 'kept, tried again next time');
+	// Changed later (the owner edits them; a new paper too): still never synced, by the since look either.
+	w.own.edit('AMYNOTE1', { note: '<p>made by the AMYBO account, edited</p>' });
+	w.own.edit('AMYNOTE2', { note: '<h1>AMYBO can’t sync this group yet</h1><p>edited</p>' });
+	ownPaper(w, 'OPAPER02', []);
+	due(w);
+	const r2 = (await run(w)).people.find((x) => x.userId === -OWN);
+	assert.deepEqual(r2.created.map((c) => c.key), ['OPAPER02']);
+	assert.deepEqual(noteCopies(w), []);
+	assert.equal(w.DB.raw.prepare("SELECT COUNT(*) AS n FROM zotero_items WHERE source_key LIKE 'AMYNOTE%'").get().n, 0);
+	// The delete works again: the note goes.
+	w.z.fetch = f;
+	due(w);
+	await run(w);
+	assert.ok(!w.own.objects.has('AMYNOTE2'));
+	assert.deepEqual(notesMeta(w), {});
+});
+
+test('no key: the note cannot be written (no write access, or Library Editing admins only): the admin email says so, the run carries on', async () => {
+	// The AMYBO account's key is Read Only for groups (as now).
+	const w = noKeyWorld([[OWN, { fileEditing: 'members' }], [7000041, {}]]);
+	const r = await run(w);
+	assert.match(r.discovered.refused[0].noteError, /write access/);
+	assert.deepEqual(r.discovered.added, [7000041], 'the other group is still started');
+	assert.equal(amyboMade(w.own).length, 0);
+	const mail = () => outbox(w).filter((m) => /groups shared/.test(m.subject));
+	assert.match(mail()[0].text_body, /group 7000001.*allows files.*could not be left in their group: Zotero refused the AMYBO account write access to it \(its key needs Default Group Permissions Read\/Write/);
+	// Write allowed, but the group lets only admins edit: refused the same way; tried again hourly, the admin not told again.
+	canWrite(w);
+	w.own.meta.libraryEditing = 'admins';
+	rediscover(w);
+	w.z.calls.length = 0;
+	await run(w);
+	assert.equal(w.z.calls.filter((c) => c.method === 'POST' && c.path === `/groups/${OWN}/items`).length, 1, 'tried again');
+	assert.equal(amyboMade(w.own).length, 0);
+	assert.equal(mail().length, 1, 'told once');
+	// Editing opened to members: the note is left at the next look, without a second email (the reasons are the same).
+	w.own.meta.libraryEditing = 'members';
+	rediscover(w);
+	await run(w);
+	assert.equal(amyboMade(w.own).length, 1);
+	assert.equal(mail().length, 1);
+});
+
+// ---------- highlight text kept short (review 14) ----------
+
+const hlAnn = (k, i, text, type = 'highlight') => ({ key: k, data: { itemType: 'annotation', annotationType: type, annotationText: text, annotationComment: `c${i}`, annotationPageLabel: String(i), annotationSortIndex: String(i).padStart(5, '0') } });
+const quotes = (html) => [...html.matchAll(/“([^”]*)”/g)].map((m) => m[1].replace(/ …$/, ''));
+const nWords = (n) => Array.from({ length: n }, (_, i) => `w${i}`).join(' ');
+
+test('highlight text: exactly 50 words is kept whole; 51 is cut to 50', () => {
+	const out = { capped: true };
+	const whole = core.annotationsNote([hlAnn('A', 1, nWords(50))], 'Alex', out);
+	assert.equal(out.capped, false);
+	assert.deepEqual(quotes(whole), [nWords(50)]);
+	assert.doesNotMatch(whole, /…/);
+	const more = core.annotationsNote([hlAnn('A', 1, nWords(51))], 'Alex', out);
+	assert.equal(out.capped, true);
+	assert.deepEqual(quotes(more), [nWords(50)]);
+	assert.match(more, /w49 …”/);
+});
+
+test('highlight text with no spaces (CJK, a PDF that lost its spaces) is kept short by length too', () => {
+	const out = { capped: false };
+	const cjk = '蛋白质'.repeat(400);
+	const html = core.annotationsNote([hlAnn('A', 1, cjk)], 'Alex', out);
+	assert.equal(out.capped, true);
+	assert.equal(Array.from(quotes(html)[0]).length, core.QUOTE_CHARS_EACH);
+	const lost = core.annotationsNote([hlAnn('A', 1, 'x'.repeat(5000))], 'Alex', out);
+	assert.equal(quotes(lost)[0].length, core.QUOTE_CHARS_EACH);
+	// Whole paper: many such highlights stop at the paper's length, the rest keep only comment and page.
+	const many = core.annotationsNote(Array.from({ length: 12 }, (_, i) => hlAnn(`K${i}`, i, 'y'.repeat(1000))), 'Alex', out);
+	assert.equal(quotes(many).reduce((a, q) => a + q.length, 0), core.QUOTE_CHARS_PAPER);
+	assert.match(many, /\[Highlight \(p\. 11\)\]/);
+	// Emoji and other characters outside the basic plane are never split in half.
+	const emoji = core.annotationsNote([hlAnn('A', 1, '😀'.repeat(1000))], 'Alex', out);
+	assert.equal(quotes(emoji)[0], '😀'.repeat(core.QUOTE_CHARS_EACH));
+	// Normal text is not touched by the length rule.
+	const normal = core.annotationsNote([hlAnn('A', 1, nWords(50))], 'Alex', out);
+	assert.equal(out.capped, false);
+	assert.ok(normal.includes(nWords(50)));
+});
+
+test('underlines are kept short like highlights', () => {
+	const out = { capped: false };
+	const html = core.annotationsNote([hlAnn('A', 1, nWords(80), 'underline'), hlAnn('B', 2, 'z'.repeat(900), 'underline')], 'Alex', out);
+	assert.equal(out.capped, true);
+	const [a, b] = quotes(html);
+	assert.equal(a.split(' ').length, core.QUOTE_WORDS_EACH);
+	assert.equal(b.length, core.QUOTE_CHARS_EACH);
+});
+
+test('several PDFs on one paper share one budget, in reading order across them', () => {
+	const pdf = (n) => (a) => ({ ...a, data: { ...a.data, parentItem: `PDF${n}` } });
+	const first = Array.from({ length: 4 }, (_, i) => pdf(1)(hlAnn(`A${i}`, i, nWords(80))));
+	const second = Array.from({ length: 4 }, (_, i) => pdf(2)(hlAnn(`B${i}`, i, nWords(80))));
+	const out = { capped: false };
+	const html = core.annotationsNote([...second, ...first], 'Alex', out);
+	assert.equal(out.capped, true);
+	assert.equal(quotes(html).reduce((a, q) => a + q.split(' ').length, 0), core.QUOTE_WORDS_PAPER, 'both PDFs together, not 300 each');
+	assert.equal((html.match(/<blockquote>/g) ?? []).length, 6, 'the first six highlights (50 words each) fill it');
+	assert.equal((html.match(/\[Highlight/g) ?? []).length, 2);
+});
+
+/** The paper from addPaper with a second PDF; eight long highlights between the two. */
+function addTwoPdfs(w) {
+	addPaper(w);
+	w.z.user.put('NEWPDF02', { itemType: 'attachment', parentItem: 'NEWPAPR1', linkMode: 'imported_file', title: 'Supplement', contentType: 'application/pdf', filename: 's.pdf', md5: 'def', mtime: 1, tags: [], relations: {} });
+	for (let i = 0; i < 4; i++) {
+		w.z.user.put(`LONGA00${i}`, { itemType: 'annotation', parentItem: 'NEWPDF01', annotationType: 'highlight', annotationText: nWords(80), annotationComment: `main ${i}`, annotationPageLabel: String(10 + i), annotationSortIndex: `0001${i}`, tags: [] });
+		w.z.user.put(`LONGB00${i}`, { itemType: 'annotation', parentItem: 'NEWPDF02', annotationType: 'highlight', annotationText: nWords(80), annotationComment: `supp ${i}`, annotationPageLabel: String(20 + i), annotationSortIndex: `0002${i}`, tags: [] });
+	}
+}
+const highlightsOf = (w, key = 'NEWPAPR1') => w.z.group.children(itemRow(w, key).group_key).find((k) => k.data.note.includes('Highlights and comments'));
+const shortenedMail = (w) => outbox(w).filter((m) => /highlights shortened/.test(m.subject));
+
+test('a paper with highlights over several PDFs: one note, kept short; the admin told once, in plain words', async () => {
+	const w = world();
+	await signUp(w);
+	addTwoPdfs(w);
+	await run(w);
+	const total = quotes(highlightsOf(w).data.note).reduce((a, q) => a + q.split(' ').length, 0);
+	assert.ok(total <= core.QUOTE_WORDS_PAPER);
+	assert.match(highlightsOf(w).data.note, /main 3/);
+	assert.match(highlightsOf(w).data.note, /supp 3/, 'comments from both PDFs are kept in full');
+	assert.equal(itemRow(w, 'NEWPAPR1').capped, 1);
+	assert.equal(shortenedMail(w).length, 1);
+	const body = shortenedMail(w)[0].text_body;
+	assert.match(body, /Paper: Hydrogen-oxidising/);
+	assert.match(body, /highlight text on this paper was shortened/);
+	assert.doesNotMatch(body, /copyright|limit|\d+ words|\b300\b|\b50\b/i);
+	// A later change to the same paper (even to its highlights): no second email.
+	w.z.user.edit('LONGA000', { annotationComment: 'edited comment' });
+	due(w);
+	await run(w);
+	assert.match(highlightsOf(w).data.note, /edited comment/);
+	assert.equal(shortenedMail(w).length, 1, 'once a paper');
+});
+
+test('deploy: papers that already have a highlights note are checked once more, so older notes are shortened too', async () => {
+	const w = world();
+	await signUp(w);
+	addTwoPdfs(w);
+	await run(w);
+	const note = highlightsOf(w);
+	// How it was before this change: a longer note, no flag.
+	const longText = Array.from({ length: 6 }, (_, i) => `<blockquote><p>“${nWords(80)}” (p. ${i})</p></blockquote>`).join('');
+	w.z.group.edit(note.key, { note: `<div data-schema-version="9"><h1>Highlights and comments</h1>${longText}</div>` });
+	w.DB.raw.exec('UPDATE zotero_items SET capped = NULL');
+	const mail = shortenedMail(w).length;
+	const sql = readFileSync(new URL('0023_zotero_highlights_once.sql', MIGRATIONS), 'utf8');
+	w.DB.raw.exec(sql.slice(sql.indexOf('UPDATE zotero_people')));
+	assert.deepEqual(JSON.parse(person(w).pending), ['NEWPAPR1']);
+	assert.equal(person(w).next_due, 0);
+	// Nothing else changed in Zotero, and it is not time yet: the next run still works through them.
+	w.z.calls.length = 0;
+	await run(w);
+	const total = quotes(highlightsOf(w).data.note).reduce((a, q) => a + q.split(' ').length, 0);
+	assert.ok(total <= core.QUOTE_WORDS_PAPER, 'shortened again');
+	assert.equal(person(w).pending, null);
+	assert.equal(shortenedMail(w).length, mail + 1);
+	assert.equal(itemRow(w, 'NEWPAPR1').capped, 1);
+	// Applying it again changes nothing: no paper left to mark without a highlights note, and none re-marked by mistake.
+	w.DB.raw.exec('DELETE FROM zotero_items');
+	w.DB.raw.exec(sql.slice(sql.indexOf('UPDATE zotero_people')));
+	assert.equal(person(w).pending, null);
+});
+
+test('every highlight and comment gone from a paper: the highlights note this sync made goes too', async () => {
+	const w = world();
+	await signUp(w);
+	addPaper(w);
+	await run(w);
+	const key = itemRow(w, 'NEWPAPR1').annot_note;
+	assert.ok(w.z.group.objects.has(key));
+	w.z.user.edit('NEWANN01', { deleted: true });
+	w.z.user.edit('NEWANN02', { deleted: true });
+	due(w);
+	await run(w);
+	assert.ok(!w.z.group.objects.has(key), 'deleted in the group');
+	assert.equal(itemRow(w, 'NEWPAPR1').annot_note, null);
+	assert.ok(w.z.group.children(itemRow(w, 'NEWPAPR1').group_key).every((k) => !k.data.note.includes('Highlights and comments')));
+	// A new highlight later makes a new note.
+	w.z.user.put('NEWANN09', { itemType: 'annotation', parentItem: 'NEWPDF01', annotationType: 'highlight', annotationText: 'back again', annotationPageLabel: '1', annotationSortIndex: '00001', tags: [] });
+	due(w);
+	await run(w);
+	assert.match(highlightsOf(w).data.note, /back again/);
+});
+
+// ---------- a group source is its owner's papers (review 14) ----------
+
+test('group source: papers, notes and highlights another member of the group made are not synced', async () => {
+	const w = groupWorld();
+	const by = (key, id) => (w.own.objects.get(key).createdBy = id);
+	const OTHER = 8000009;
+	ownPaper(w, 'OPAPER01', []);
+	ownPaper(w, 'OPAPER02', []);
+	w.own.put('ONOTE001', { itemType: 'note', parentItem: 'OPAPER01', note: '<p>Owner notes.</p>', tags: [], collections: [], relations: {} });
+	w.own.put('ONOTE002', { itemType: 'note', parentItem: 'OPAPER01', note: '<p>Member notes.</p>', tags: [], collections: [], relations: {} });
+	w.own.put('OPDF0001', { itemType: 'attachment', parentItem: 'OPAPER01', linkMode: 'imported_file', title: 'PDF', contentType: 'application/pdf', filename: 'p.pdf', tags: [], relations: {} });
+	w.own.put('OANN0001', { itemType: 'annotation', parentItem: 'OPDF0001', annotationType: 'highlight', annotationText: 'owner highlight', annotationPageLabel: '1', annotationSortIndex: '00001', tags: [] });
+	w.own.put('OANN0002', { itemType: 'annotation', parentItem: 'OPDF0001', annotationType: 'highlight', annotationText: 'member highlight', annotationPageLabel: '2', annotationSortIndex: '00002', tags: [] });
+	for (const k of ['OPAPER01', 'ONOTE001', 'OPDF0001', 'OANN0001']) by(k, U);
+	for (const k of ['OPAPER02', 'ONOTE002', 'OANN0002']) by(k, OTHER);
+	await call(w, server.postStart, { key: GROUP_READ_KEY });
+	const r = (await run(w)).people[0];
+	assert.deepEqual(r.created.map((c) => c.key), ['OPAPER01'], 'the first full look');
+	const kids = w.z.group.children(groupCopyOf(w, 'OPAPER01').key);
+	assert.ok(kids.some((k) => k.data.note.includes('Owner notes')));
+	assert.ok(!kids.some((k) => k.data.note.includes('Member notes')));
+	const hl = kids.find((k) => k.data.note.includes('Highlights and comments'));
+	assert.match(hl.data.note, /owner highlight/);
+	assert.doesNotMatch(hl.data.note, /member highlight/);
+	assert.equal(w.DB.raw.prepare("SELECT COUNT(*) AS n FROM zotero_items WHERE source_key = 'OPAPER02'").get().n, 0);
+	// Later changes: another member's new paper, new note and new highlight are ignored as well; the owner's still follow.
+	ownPaper(w, 'OPAPER03', []);
+	by('OPAPER03', OTHER);
+	w.own.put('ONOTE003', { itemType: 'note', parentItem: 'OPAPER01', note: '<p>More member notes.</p>', tags: [], collections: [], relations: {} });
+	by('ONOTE003', OTHER);
+	w.own.put('OANN0003', { itemType: 'annotation', parentItem: 'OPDF0001', annotationType: 'highlight', annotationText: 'another member highlight', annotationSortIndex: '00003', tags: [] });
+	by('OANN0003', OTHER);
+	w.own.edit('OPAPER01', { title: 'Group paper OPAPER01, revised' });
+	due(w);
+	const r2 = (await run(w)).people[0];
+	assert.deepEqual(r2.created, []);
+	assert.equal(r2.notesCreated, 0);
+	assert.equal(r2.updated.length, 1, 'the owner\'s edit');
+	assert.ok(!w.z.group.children(groupCopyOf(w, 'OPAPER01').key).some((k) => /Member notes|member highlight/i.test(k.data.note)));
+	assert.equal(w.DB.raw.prepare("SELECT COUNT(*) AS n FROM zotero_items WHERE source_key = 'OPAPER03'").get().n, 0);
+});
+
+// ---------- the fix-it note: asked to wait, edited, deleted, binned (review 14) ----------
+
+test('no key: out of request budget while leaving or removing a note is not recorded as a failure of the note', async () => {
+	for (let budget = 1; budget <= 8; budget++) {
+		const w = noKeyWorld([[OWN, { fileEditing: 'members' }]]);
+		canWrite(w);
+		await run(w, { budget });
+		assert.ok(!JSON.stringify(notesMeta(w)).includes('budget'), `budget ${budget}`);
+	}
+	const w = noKeyWorld([[OWN, { fileEditing: 'members' }]]);
+	canWrite(w);
+	await run(w);
+	w.own.meta.fileEditing = 'none';
+	for (let budget = 1; budget <= 8; budget++) {
+		rediscover(w);
+		await run(w, { budget });
+		assert.ok(!w.DB.raw.prepare("SELECT 1 FROM zotero_log WHERE kind = 'note-remove-failed'").get(), `budget ${budget}`);
+	}
+});
+
+test('no key: a note the owner edited is updated at its new version (412), and deleted at its new version once fixed', async () => {
+	const w = noKeyWorld([[OWN, { fileEditing: 'members' }]]);
+	canWrite(w);
+	await run(w);
+	const [note] = amyboMade(w.own);
+	w.own.edit(note.key, { note: '<p>the owner added their own words</p>' });
+	const edited = w.own.objects.get(note.key);
+	w.own.meta.members = [AMYBO_UID, 8000002];
+	rediscover(w);
+	w.z.writes.length = 0;
+	const r = await run(w);
+	assert.equal(r.discovered.refused[0].noteError, null);
+	assert.deepEqual(amyboMade(w.own).map((o) => o.key), [note.key], 'the same note, not a second');
+	assert.match(w.own.objects.get(note.key).data.note, /Members Settings/);
+	const posts = w.z.writes.filter((x) => x.method === 'POST');
+	assert.deepEqual(posts.map((x) => x.body[0].version), [note.version, edited.version], 'tried at the old version, then at the new one');
+	// Edited again, then the group is put right: the delete is refused once (412), then done at the new version.
+	w.own.edit(note.key, { note: '<p>edited again</p>' });
+	w.own.meta.fileEditing = 'none';
+	w.own.meta.members = [AMYBO_UID];
+	rediscover(w);
+	w.z.calls.length = 0;
+	await run(w);
+	assert.ok(!w.own.objects.has(note.key), 'gone');
+	assert.equal(w.z.calls.filter((c) => c.method === 'DELETE' && c.path === `/groups/${OWN}/items/${note.key}`).length, 2);
+	assert.deepEqual(notesMeta(w), {});
+});
+
+test('no key: a note deleted in the group is left again, whether the reasons changed (404 on the update) or not', async () => {
+	const w = noKeyWorld([[OWN, { fileEditing: 'members' }]]);
+	canWrite(w);
+	await run(w);
+	const [first] = amyboMade(w.own);
+	// Deleted, and the reasons change at the same time: the update finds nothing (404), so a new note is left.
+	w.own.remove(first.key);
+	w.own.meta.members = [AMYBO_UID, 8000002];
+	rediscover(w);
+	const r = await run(w);
+	assert.equal(r.discovered.refused[0].noteError, null);
+	const [second] = amyboMade(w.own);
+	assert.notEqual(second.key, first.key);
+	assert.match(second.data.note, /Members Settings/);
+	assert.equal(notesMeta(w)[OWN].key, second.key);
+	// Deleted with the reasons unchanged: put back at the next hourly look.
+	w.own.remove(second.key);
+	rediscover(w);
+	await run(w);
+	const [third] = amyboMade(w.own);
+	assert.ok(third && third.key !== second.key);
+	assert.equal(notesMeta(w)[OWN].key, third.key);
+	// Binned: the same.
+	w.own.edit(third.key, { deleted: true });
+	rediscover(w);
+	await run(w);
+	const live = amyboMade(w.own).filter((o) => !o.data.deleted);
+	assert.equal(live.length, 1);
+	assert.notEqual(live[0].key, third.key);
+	assert.equal(notesMeta(w)[OWN].key, live[0].key);
+	// Still there: left alone (a read, no write).
+	rediscover(w);
+	w.z.calls.length = 0;
+	await run(w);
+	assert.ok(!w.z.calls.some((c) => c.method !== 'GET' && c.path.startsWith(`/groups/${OWN}/`)));
+});
+
+// ---------- members only, and who a no-key highlights note names (11 Dec 2026) ----------
+
+test('members only: a key from someone outside the AMYBO group is refused at Check and Start, with the way to join', async () => {
+	const w = world();
+	w.z.group.meta = AMYBO_GROUP();
+	w.z.group.meta.members = [];
+	for (const fn of [server.postCheck, server.postStart]) {
+		const r = await call(w, fn, { key: USER_KEY });
+		assert.equal(r.status, 400);
+		assert.match(r.body.error, /Only members of the AMYBO Zotero group/);
+		assert.match(r.body.error, /https:\/\/www\.zotero\.org\/groups\/6719845/);
+	}
+	assert.equal(person(w), undefined, 'nothing stored');
+	// An admin or the owner of the AMYBO group counts as a member too.
+	w.z.group.meta.admins = [U];
+	assert.equal((await call(w, server.postCheck, { key: USER_KEY })).body.ok, true);
+	w.z.group.meta.admins = [];
+	w.z.group.meta.owner = U;
+	assert.equal((await call(w, server.postCheck, { key: USER_KEY })).body.ok, true);
+});
+
+test('members only: a no-key group whose owner is not in the AMYBO group is not synced, leaves no note, and the admin hears once', async () => {
+	const OUTSIDER = 8000077;
+	const w = noKeyWorld([[7000041, { owner: OUTSIDER }], [7000042, {}]]);
+	w.z.libraries.find((l) => l.id === 7000041).put('XPAPER01', { itemType: 'journalArticle', title: 'Outsider paper', tags: [], collections: [], relations: {} });
+	const r = await run(w);
+	assert.deepEqual(r.discovered.outsiders.map((g) => g.id), [7000041]);
+	assert.deepEqual(r.discovered.syncing, [7000042]);
+	assert.equal(personRow(w, -7000041), undefined, 'no row, nothing synced');
+	assert.ok(!w.z.calls.some((c) => c.path.startsWith('/groups/7000041/items')), 'nothing read from it');
+	assert.ok(!w.z.calls.some((c) => c.method !== 'GET' && c.path.startsWith('/groups/7000041')), 'nothing written in it, no note');
+	const mail = () => outbox(w).filter((m) => /outside the AMYBO group/.test(m.subject));
+	assert.equal(mail().length, 1);
+	assert.match(mail()[0].text_body, /group 7000041, owner 8000077.*not a member of the AMYBO Zotero group/);
+	rediscover(w);
+	await run(w);
+	rediscover(w);
+	await run(w);
+	assert.equal(mail().length, 1, 'told once, not every hour');
+	// The owner joins the AMYBO group: picked up at the next look.
+	w.z.group.meta.members.push(OUTSIDER);
+	rediscover(w);
+	const r2 = await run(w);
+	assert.deepEqual(r2.discovered.added, [7000041]);
+	assert.equal(personRow(w, -7000041).status, 'active');
+	// Leaves it again: stops being synced, and the admin is told once more.
+	w.z.group.meta.members = w.z.group.meta.members.filter((m) => m !== OUTSIDER);
+	rediscover(w);
+	await run(w);
+	assert.equal(personRow(w, -7000041).status, 'refused');
+	assert.equal(mail().length, 2);
+});
+
+/** A no-key group with one paper and one highlight, made by its owner; the note the sync writes for it. */
+async function noKeyHighlights(w, gid = OWN) {
+	const lib = gid === OWN ? w.own : w.z.libraries.find((l) => l.id === gid);
+	lib.put('OPAPER01', { itemType: 'journalArticle', title: 'Paper', creators: [], tags: [], collections: [], relations: {} }).createdBy = OWNER;
+	lib.put('OPDF0001', { itemType: 'attachment', parentItem: 'OPAPER01', linkMode: 'imported_file', title: 'PDF', contentType: 'application/pdf', filename: 'p.pdf', tags: [], relations: {} }).createdBy = OWNER;
+	lib.put('OANN0001', { itemType: 'annotation', parentItem: 'OPDF0001', annotationType: 'highlight', annotationText: 'a highlight', annotationSortIndex: '00001', tags: [] }).createdBy = OWNER;
+	await run(w);
+	return w.z.group.children(groupCopyOf(w, 'OPAPER01').key).find((k) => /Highlights and comments/.test(k.data.note)).data.note;
+}
+
+test('no key: the highlights note names the owner (their name, else user name), never the group; none known, no name', async () => {
+	// The owner's name, as they gave it to Zotero.
+	const a = noKeyWorld([[OWN, { name: 'Closed group of Jane' }]]);
+	a.own.names = { [OWNER]: 'Jane Example' };
+	const na = await noKeyHighlights(a);
+	assert.match(na, /Copied automatically from Jane Example's Zotero by amybo\.org/);
+	assert.doesNotMatch(na, /Closed group of Jane/);
+	assert.equal(personRow(a, -OWN).owner_name, 'Jane Example');
+	// No name: their user name.
+	const b = noKeyWorld([[OWN, { name: 'Closed group of Jane' }]]);
+	const nb = await noKeyHighlights(b);
+	assert.match(nb, /Copied automatically from user8000001's Zotero by amybo\.org/);
+	assert.equal(personRow(b, -OWN).owner_name, 'user8000001');
+	// Neither: no name at all (and never the group's).
+	const c = noKeyWorld([[OWN, { name: 'Closed group of Jane' }]]);
+	c.own.put('OPAPER01', { itemType: 'journalArticle', title: 'Paper', creators: [], tags: [], collections: [], relations: {} });
+	c.own.put('OPDF0001', { itemType: 'attachment', parentItem: 'OPAPER01', linkMode: 'imported_file', title: 'PDF', contentType: 'application/pdf', filename: 'p.pdf', tags: [], relations: {} });
+	c.own.put('OANN0001', { itemType: 'annotation', parentItem: 'OPDF0001', annotationType: 'highlight', annotationText: 'a highlight', annotationSortIndex: '00001', tags: [] });
+	await run(c);
+	const nc = c.z.group.children(groupCopyOf(c, 'OPAPER01').key).find((k) => /Highlights and comments/.test(k.data.note)).data.note;
+	assert.match(nc, /Copied automatically from Zotero by amybo\.org/);
+	assert.doesNotMatch(nc, /Closed group of Jane|'s Zotero/);
+	// Seen once, remembered: a later paper that does not carry the name still gets it.
+	c.DB.raw.prepare('UPDATE zotero_people SET owner_name = ? WHERE user_id = ?').run('remembered', -OWN);
+	c.own.put('OPAPER02', { itemType: 'journalArticle', title: 'Paper 2', creators: [], tags: [], collections: [], relations: {} });
+	c.own.put('OPDF0002', { itemType: 'attachment', parentItem: 'OPAPER02', linkMode: 'imported_file', title: 'PDF', contentType: 'application/pdf', filename: 'q.pdf', tags: [], relations: {} });
+	c.own.put('OANN0002', { itemType: 'annotation', parentItem: 'OPDF0002', annotationType: 'highlight', annotationText: 'second', annotationSortIndex: '00001', tags: [] });
+	due(c);
+	await run(c);
+	const n2 = c.z.group.children(groupCopyOf(c, 'OPAPER02').key).find((k) => /Highlights and comments/.test(k.data.note)).data.note;
+	assert.match(n2, /from remembered's Zotero/);
+});
+
+test('key sign-ups keep naming the person in the highlights note', async () => {
+	const w = groupWorld();
+	w.own.put('OPAPER01', { itemType: 'journalArticle', title: 'Paper', creators: [], tags: [], collections: [], relations: {} }).createdBy = U;
+	w.own.put('OPDF0001', { itemType: 'attachment', parentItem: 'OPAPER01', linkMode: 'imported_file', title: 'PDF', contentType: 'application/pdf', filename: 'p.pdf', tags: [], relations: {} }).createdBy = U;
+	w.own.put('OANN0001', { itemType: 'annotation', parentItem: 'OPDF0001', annotationType: 'highlight', annotationText: 'a highlight', annotationSortIndex: '00001', tags: [] }).createdBy = U;
+	await call(w, server.postStart, { key: GROUP_READ_KEY });
+	await run(w);
+	const n = w.z.group.children(groupCopyOf(w, 'OPAPER01').key).find((k) => /Highlights and comments/.test(k.data.note)).data.note;
+	assert.match(n, /from Example Member's Zotero/);
 });

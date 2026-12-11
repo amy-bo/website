@@ -12,7 +12,7 @@ import { randomToken } from '../../eventsandeye/src/util';
 import { ZoteroClient, ZoteroHttpError, ZoteroPause } from './api';
 import { classifyKey, COLLECTION_NAME, isGroupSource, encryptKey, findGroupCopy, isKeyShape, type KeyInfo, keyHash, stopHash, wakeHash, ZoteroUserError, type ZoteroData, hashHex } from './core';
 import { getMeta, getPerson, indexLookup, indexSize, log, nowIso, parseJson, type PersonRow } from './db';
-import { findCollections, type GroupData, otherMembers, type ZoteroEnv } from './sync';
+import { amyboMembers, findCollections, type GroupData, otherMembers, type ZoteroEnv } from './sync';
 
 export type Ctx = EventContext<ZoteroEnv, string, Record<string, unknown>>;
 export interface ServerOptions {
@@ -71,7 +71,7 @@ function readKey(body: Record<string, unknown>): string {
 
 /**
  * What /groups/<id> says about the group a group key reads: its name, and why it may not be used. It must be the key
- * owner's own group (they are its owner), Private Membership with the library readable by members only, and nobody else
+ * owner's own group (they are its owner), Group Type Private with the library readable by members only, and nobody else
  * in it but the AMYBO account (amyboUid, if known): anyone else's papers there would be shared as the owner's.
  */
 export interface GroupInfo { id: number; name: string; problems: string[] }
@@ -80,9 +80,9 @@ export async function groupInfo(client: ZoteroClient, id: string, userId: number
 	const name = String(g.name ?? `group ${id}`);
 	const problems: string[] = [];
 	if (g.owner !== userId) problems.push(`"${name}" is not your own group: someone else owns it. Make a private group of your own for your closed-access papers, and a key that reads only that group.`);
-	if (g.type !== 'Private' || g.libraryReading !== 'members') problems.push(`"${name}" is public: anyone can see its papers' details on zotero.org. In the group's settings on zotero.org, set Group Type to Private Membership, then press Check again.`);
+	if (g.type !== 'Private' || g.libraryReading !== 'members') problems.push(`"${name}" is public: anyone can see its papers' details on zotero.org. In the group's Library Settings on zotero.org, set Group Type to Private and Library Reading to Any group member, press Save Settings, then press Check again.`);
 	const others = otherMembers(g, amyboUid).filter((x) => x !== userId);
-	if (others.length) problems.push(`${others.length} other ${others.length === 1 ? 'person is' : 'people are'} in "${name}". Their papers would be shared as yours, so only you may be in it: remove them in the group's member settings, or make a new group with only you in it.`);
+	if (others.length) problems.push(`${others.length} other ${others.length === 1 ? 'person is' : 'people are'} in "${name}". Their papers would be shared as yours, so only you may be in it: remove them in the group's Members Settings on zotero.org, or make a new group with only you in it.`);
 	return { id: Number(id), name, problems };
 }
 
@@ -102,6 +102,9 @@ async function inspect(key: string, o: ServerOptions, amyboGroupId: string, amyb
 		throw e;
 	}
 	if (!info || typeof info.userID !== 'number') throw new ZoteroUserError('Zotero did not say whose key this is. Please try again.');
+	// Members only: the key's owner must be in the AMYBO group (a public group, so any valid key can read who is in it).
+	const amybo = (await client.get<{ data?: GroupData }>(`/groups/${amyboGroupId}`, key)).data?.data ?? {};
+	if (!amyboMembers(amybo).has(info.userID)) throw new ZoteroUserError(`Only members of the AMYBO Zotero group can share papers this way, and this Zotero account is not one yet. Join the group at https://www.zotero.org/groups/${amyboGroupId}, then try again.`);
 	const access = classifyKey(info, amyboGroupId);
 	const collections = access.ok && access.kind === 'personal' ? await findCollections(client, info.userID, key) : [];
 	let group: GroupInfo | null = null;

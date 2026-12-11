@@ -10,7 +10,8 @@
 // - An existing linked group copy (owl:sameAs on either side, as Martin's first 50 have from his drag) is updated, never
 //   duplicated. The same DOI or title in the group without a link is reported and left alone.
 // - A paper taken out of the collection keeps its group copy, which is no longer updated. A group copy someone deleted is
-//   not made again. Nothing in the group is ever deleted by this code.
+//   not made again. Nothing in the group is ever deleted by this code but what it made itself: its highlights note on a
+//   paper that has no highlights left, and the fix-it note in a group that has been put right.
 // - Writes carry If-Unmodified-Since-Version, so a change made in the group meanwhile is never overwritten blind.
 import type { D1Database } from '@cloudflare/workers-types';
 import { sendEmail } from '../../eventsandeye/src/email';
@@ -71,7 +72,7 @@ export interface ZoteroEnv extends EventsEnv {
 	PAID_PLAN?: string;
 }
 
-type ZObj = { key: string; version: number; data: ZoteroData; meta?: { numChildren?: number } };
+type ZObj = { key: string; version: number; data: ZoteroData; meta?: { numChildren?: number; createdByUser?: { id?: number; username?: string; name?: string } } };
 type Title = { key: string; title: string; groupKey?: string | null; how?: string };
 export interface PersonReport {
 	userId: number;
@@ -112,10 +113,20 @@ class GroupKeyError extends Error {}
 /** A no-key group the AMYBO account can no longer read: removed from it, or the group was deleted. */
 class LeftError extends Error {}
 /** No-key rows the hourly look leaves alone, whatever the group's settings (see migration 0022). */
+const NOT_MEMBER = 'the owner is not a member of the AMYBO group';
 const STICKY = new Set(['stopped', 'blocked', 'covered', 'revoked']);
 /** How often the AMYBO account's groups are listed. */
 export const DISCOVER_MS = 60 * 60_000;
-export interface Discovery { groups: number; syncing: number[]; added: number[]; refused: { id: number; name: string; why: string }[]; left: number[] }
+export interface Discovery {
+	groups: number;
+	syncing: number[];
+	added: number[];
+	/** noteError: null if the note telling the owner how to fix it is in their group, else why it is not. */
+	refused: { id: number; name: string; why: string; noteError?: string | null }[];
+	/** Groups whose owner is not in the AMYBO group: not synced, nothing left in them; the admin told once each. */
+	outsiders: { id: number; name: string; owner: number | null }[];
+	left: number[];
+}
 /** What /groups/<id> and /users/<id>/groups say about a group (the parts the sync looks at). */
 export interface GroupData { name?: string; owner?: number; type?: string; libraryReading?: string; libraryEditing?: string; fileEditing?: string; members?: number[]; admins?: number[] }
 /** Anyone in the group other than its owner and the AMYBO account (amyboUid; 0 or absent if not known). */
@@ -123,19 +134,58 @@ export function otherMembers(d: GroupData, amyboUid?: number): number[] {
 	const ok = new Set([d.owner, amyboUid].filter((x): x is number => typeof x === 'number' && x > 0));
 	return [...new Set([...(d.members ?? []), ...(d.admins ?? [])].filter((x) => typeof x === 'number' && !ok.has(x)))];
 }
+/** Everyone in the AMYBO group: its owner, admins and members. */
+export function amyboMembers(d: GroupData): Set<number> {
+	return new Set([d.owner, ...(d.admins ?? []), ...(d.members ?? [])].filter((x): x is number => typeof x === 'number' && x > 0));
+}
+/** What is wrong with a no-key group, as groupGate finds it. */
+export type GateProblem = 'public' | 'files' | 'members';
+const GATE_WHY: Record<GateProblem, string> = {
+	public: 'is public (in Library Settings, set Group Type to Private and Library Reading to Any group member)',
+	files: 'allows files (in Library Settings, set File Editing to "No group file storage")',
+	members: 'has other members in it (only the owner and the AMYBO account may be in it)',
+};
+/** groupGate's findings one by one (none: fine). */
+export function groupProblems(d: GroupData, amyboUid?: number): GateProblem[] {
+	const out: GateProblem[] = [];
+	if (d.type !== 'Private' || d.libraryReading !== 'members') out.push('public');
+	if (d.fileEditing !== 'none') out.push('files');
+	if (otherMembers(d, amyboUid).length) out.push('members');
+	return out;
+}
 /**
- * Whether a group shared with the AMYBO account (the no-key way) may be synced, from /users/<id>/groups' data: Private
- * Membership, library readable by members only, File Editing "No one" (fileEditing "none"), so no PDF is ever stored in
+ * Whether a group shared with the AMYBO account (the no-key way) may be synced, from /users/<id>/groups' data: Group
+ * Type Private, library readable by members only, File Editing "No group file storage" (fileEditing "none"), so no PDF is ever stored in
  * it on zotero.org, and nobody in it but its owner and the AMYBO account (anyone else's papers would be shared as the
  * owner's). Null if fine, else what to change.
  */
 export function groupGate(d: GroupData, amyboUid?: number): string | null {
-	const why: string[] = [];
-	if (d.type !== 'Private' || d.libraryReading !== 'members') why.push('is public (set Group Type to Private Membership)');
-	if (d.fileEditing !== 'none') why.push('allows files (set File Editing to "No one")');
-	if (otherMembers(d, amyboUid).length) why.push('has other members in it (only the owner and the AMYBO account may be in it)');
+	const why = groupProblems(d, amyboUid).map((p) => GATE_WHY[p]);
 	return why.length ? why.join(' and ') : null;
 }
+const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const NOTE_FIX: Record<GateProblem, (settings: string, account: string) => string> = {
+	public: (s) => `In <a href="${s}/library">Library Settings</a>, set Group Type to Private and Library Reading to Any group member.`,
+	files: (s) => `In <a href="${s}/library">Library Settings</a>, set File Editing to “No group file storage”.`,
+	members: (s, a) => `In <a href="${s}/members">Members Settings</a>, remove everyone except you and ${a}.`,
+};
+/**
+ * The note the AMYBO account leaves at the top of a refused no-key group: what to change there, with links to the
+ * group's own settings pages. The owner gave us no address, so this is the only way to tell them. `account`: the
+ * AMYBO account's user name (ZOTERO_AMYBO_ACCOUNT).
+ */
+export function fixNoteHtml(groupId: number, problems: GateProblem[], account = ''): string {
+	const settings = `https://www.zotero.org/groups/${groupId}/settings`;
+	const who = account ? esc(account) : 'the AMYBO account';
+	return [
+		'<h1>AMYBO can’t sync this group yet</h1>',
+		`<p>Thanks for sharing this group with AMYBO. It needs ${problems.length === 1 ? 'one change' : 'a few changes'} first:</p>`,
+		`<ul>${problems.map((p) => `<li>${NOTE_FIX[p](settings, who)}</li>`).join('')}</ul>`,
+		'<p>Once that’s done, this note will disappear by itself within the hour and syncing will start.</p>',
+	].join('\n');
+}
+/** zotero_meta nokey_notes: { "<group id>": the AMYBO account's note in that group, or why it could not be left. */
+type NoteState = { why: string; key?: string; version?: number; error?: string };
 /** A paper that fails this many checks in a row is given up on (the admin is told) until the person changes it. */
 export const MAX_TRIES = 5;
 /** A first full look at a person's folders, saved as it goes: the folders listed so far and the papers they hold. */
@@ -183,6 +233,10 @@ async function notifyAdmin(env: ZoteroEnv, subject: string, lines: string[]) {
 		console.error('zotero: admin notification failed', e);
 	}
 }
+
+/** The admin's email: whether the owner of a refused no-key group was told, by a note in their group. */
+const noteLine = (noteError: string | null | undefined) =>
+	noteError ? ` A note telling the owner how to fix it could not be left in their group: ${noteError}.` : ' A note telling the owner how to fix it was left in their group.';
 
 /** Find a person's "AMYBO closed" collections: top-level ones first. */
 export async function findCollections(client: ZoteroClient, userId: number, key: string): Promise<{ key: string; name: string; top: boolean }[]> {
@@ -351,6 +405,10 @@ class Run {
 	private amyboUid = 0;
 	/** groupGate's answer for each no-key group this run: from the hourly look's list, else read before its first sync. */
 	private gates = new Map<number, string | null>();
+	/** The same, one by one (for the note left in a refused group). */
+	private gateProblems = new Map<number, GateProblem[]>();
+	/** zotero_meta nokey_notes, read at most once a run. */
+	private notesState: Record<string, NoteState> | null = null;
 	/** The group's folders, read at most once a run, when needed. */
 	private gfolders: Promise<FolderTree> | null = null;
 	private incomingKey: Promise<string> | null = null;
@@ -467,7 +525,7 @@ class Run {
 	 */
 	async discover(): Promise<Discovery> {
 		const gk = this.env.ZOTERO_GROUP_KEY!;
-		const out: Discovery = { groups: 0, syncing: [], added: [], refused: [], left: [] };
+		const out: Discovery = { groups: 0, syncing: [], added: [], refused: [], outsiders: [], left: [] };
 		// Asked each time (one request an hour), not kept: the key may be replaced by one of another account. Only the
 		// account named in ZOTERO_AMYBO_ACCOUNT may look: any other account's groups are none of the sync's business.
 		const k = (await this.group(() => this.client.get<{ userID?: number; username?: string }>('/keys/current', gk))).data;
@@ -492,6 +550,8 @@ class Run {
 		this.amyboUid = uid;
 		type G = { id: number; data: GroupData };
 		const list = (await this.group(() => this.client.getAll<G>(`/users/${uid}/groups?format=json`, gk)))?.items ?? [];
+		const members = amyboMembers(list.find((g) => String(g.id) === this.G)?.data ?? {});
+		if (!members.size) throw new Error('the AMYBO group is not in the AMYBO account\'s groups, so its members are not known');
 		const keyed = new Set(((await this.db.prepare("SELECT source FROM zotero_people WHERE source IS NOT NULL AND COALESCE(via, 'key') <> 'amybo' AND status IN ('active', 'no-collection') AND key_enc IS NOT NULL").all<{ source: string }>()).results ?? []).map((r) => r.source));
 		const reported = parseJson<Record<string, string>>(await getMeta(this.db, 'nokey_reported'), {});
 		const seen = new Set<number>();
@@ -503,21 +563,38 @@ class Run {
 			const name = String(g.data.name ?? `group ${g.id}`);
 			if (keyed.has(source)) {
 				await this.db.prepare("UPDATE zotero_people SET status = 'covered', updated_at = ? WHERE user_id = ? AND via = 'amybo' AND status NOT IN ('covered', 'blocked')").bind(now, -g.id).run();
+				await this.removeNote(g.id);
 				continue;
 			}
 			seen.add(g.id);
+			const problems = groupProblems(g.data, uid);
 			const why = groupGate(g.data, uid);
 			this.gates.set(g.id, why);
+			this.gateProblems.set(g.id, problems);
 			const before = await this.db.prepare('SELECT status FROM zotero_people WHERE user_id = ?').bind(-g.id).first<{ status: string }>();
 			// Stopped (by the owner), blocked (by the admin) or covered (by the owner's key): never started again here.
-			if (before && STICKY.has(before.status)) continue;
+			if (before && STICKY.has(before.status)) {
+				await this.removeNote(g.id);
+				continue;
+			}
+			// Members only: the owner must be in the AMYBO group. Nothing is synced and nothing is left in their group.
+			if (!members.has(g.data.owner ?? 0)) {
+				if (before && before.status !== 'refused') await this.db.prepare("UPDATE zotero_people SET status = 'refused', stop_reason = ?, updated_at = ? WHERE user_id = ?").bind(NOT_MEMBER, now, -g.id).run();
+				if (reported[g.id] !== NOT_MEMBER) out.outsiders.push({ id: g.id, name, owner: g.data.owner ?? null });
+				reported[g.id] = NOT_MEMBER;
+				continue;
+			}
 			if (why) {
 				if (before && before.status !== 'refused') await this.db.prepare("UPDATE zotero_people SET status = 'refused', stop_reason = ?, updated_at = ? WHERE user_id = ?").bind(why, now, -g.id).run();
-				if (reported[g.id] !== why) out.refused.push({ id: g.id, name, why });
+				// The owner gave us no address: a note in their group tells them what to change (left once, kept up to date).
+				const noteError = await this.leaveNote(g.id, problems);
+				if (reported[g.id] !== why) out.refused.push({ id: g.id, name, why, noteError });
 				reported[g.id] = why;
 				continue;
 			}
 			delete reported[g.id];
+			// Fixed: the note goes before anything is synced.
+			await this.removeNote(g.id);
 			out.syncing.push(g.id);
 			if (before?.status === 'active') continue;
 			// The person is the group's owner; the row is the group's own (user_id -<group id>), so it never clashes with a
@@ -540,16 +617,118 @@ class Run {
 			out.left.push(-r.user_id);
 		}
 		for (const id of Object.keys(reported)) if (!list.some((g) => String(g.id) === id)) delete reported[id];
+		// A group the account has left: its note cannot be reached any more (nor synced from).
+		const notes = await this.notes();
+		if (Object.keys(notes).some((id) => !list.some((g) => String(g.id) === id))) {
+			for (const id of Object.keys(notes)) if (!list.some((g) => String(g.id) === id)) delete notes[id];
+			await this.saveNotes();
+		}
 		await setMeta(this.db, 'nokey_reported', JSON.stringify(reported));
 		await setMeta(this.db, 'discovered_at', String(this.now()));
+		if (out.outsiders.length) {
+			await notifyAdmin(this.env, 'Zotero sync: groups from people outside the AMYBO group', out.outsiders.map((g) => `Not synced: "${g.name}" (group ${g.id}, owner ${g.owner ?? '?'}). Its owner is not a member of the AMYBO Zotero group, and only members' papers are synced. Nothing was left in their group. It is picked up within the hour of the owner joining the AMYBO group.`));
+		}
 		if (out.added.length || out.refused.length) {
 			const named = (id: number) => `"${String(list.find((g) => g.id === id)?.data.name ?? id)}" (group ${id}, owner ${list.find((g) => g.id === id)?.data.owner ?? '?'})`;
 			await notifyAdmin(this.env, `Zotero sync: groups shared with the AMYBO account`, [
 				...out.added.map((id) => `Now syncing ${named(id)}: everything in it is copied to the AMYBO group, details only.`),
-				...out.refused.map((g) => `Not synced: ${named(g.id)} ${g.why}. Ask the owner to change it in the group's settings on zotero.org; it is picked up within the hour after.`),
+				...out.refused.map((g) => `Not synced: ${named(g.id)} ${g.why}. Ask the owner to change it in the group's Library Settings on zotero.org; it is picked up within the hour after.${noteLine(g.noteError)}`),
 			]);
 		}
 		return out;
+	}
+
+	private async notes(): Promise<Record<string, NoteState>> {
+		return (this.notesState ??= parseJson<Record<string, NoteState>>(await getMeta(this.db, 'nokey_notes'), {}));
+	}
+	private saveNotes() {
+		return setMeta(this.db, 'nokey_notes', Object.keys(this.notesState ?? {}).length ? JSON.stringify(this.notesState) : null);
+	}
+
+	/**
+	 * Leave (or bring up to date) the note telling a refused group's owner what to change: one standalone note at the top
+	 * of their group, written by the AMYBO account. Not written again while the reasons stay the same, but looked for at
+	 * each check: one the owner deleted or binned is left again. Null if the note is there; else why it could not be left
+	 * (the admin's email says so). Never throws, but for Zotero asking us to wait.
+	 */
+	async leaveNote(gid: number, problems: GateProblem[]): Promise<string | null> {
+		if (!problems.length) return "the group's settings could not be checked";
+		const notes = await this.notes();
+		const cur = notes[gid];
+		const why = problems.join(',');
+		const same = !!cur?.key && cur.why === why && !cur.error;
+		const gk = this.env.ZOTERO_GROUP_KEY!;
+		const note = fixNoteHtml(gid, problems, (this.env.ZOTERO_AMYBO_ACCOUNT ?? '').trim());
+		type W = { successful?: Record<string, { key: string; version?: number }>; unchanged?: Record<string, string>; failed?: Record<string, { code: number; message: string }> };
+		const post = async (key?: string, version?: number): Promise<{ key: string; version: number } | { code: number; message: string }> => {
+			const r = await this.client.request<W>('POST', `/groups/${gid}/items`, gk, {
+				body: [{ itemType: 'note', note, tags: [], collections: [], relations: {}, ...(key ? { key, version } : {}) }],
+				headers: key ? {} : { 'Zotero-Write-Token': writeToken() },
+			});
+			const ok = r.data?.successful?.['0'];
+			if (ok?.key) return { key: ok.key, version: Number(ok.version ?? r.version ?? 0) };
+			if (key && r.data?.unchanged?.['0']) return { key, version: version ?? 0 };
+			const f = r.data?.failed?.['0'];
+			return { code: f?.code ?? 0, message: f?.message ?? 'no answer' };
+		};
+		try {
+			let res: Awaited<ReturnType<typeof post>>;
+			if (same) {
+				const there = await this.client.request<{ data?: { deleted?: boolean | number } }>('GET', `/groups/${gid}/items/${cur!.key}`, gk, { okStatuses: [404] });
+				if (there.status !== 404 && !there.data?.data?.deleted) return null;
+				res = await post();
+			} else res = await post(cur?.key, cur?.version);
+			if (!same && 'code' in res && cur?.key) {
+				// Changed or deleted in the group since (by its owner): read it again and update it, or leave a new one.
+				const now = await this.client.request<{ version?: number }>('GET', `/groups/${gid}/items/${cur.key}`, gk, { okStatuses: [404] });
+				res = now.status === 404 ? await post() : await post(cur.key, Number(now.data?.version ?? now.version ?? 0));
+			}
+			if ('code' in res) throw res.code === 403 ? new ZoteroHttpError(403, `/groups/${gid}/items`, res.message) : new Error(`Zotero refused it: ${res.code} ${res.message}`);
+			notes[gid] = { why, key: res.key, version: res.version };
+			await this.saveNotes();
+			await log(this.db, -gid, 'note-left', `${res.key}: ${why}`);
+			return null;
+		} catch (e) {
+			if (e instanceof ZoteroPause || e instanceof OutOfBudget) throw e;
+			const error =
+				e instanceof ZoteroHttpError && e.status === 403
+					? "Zotero refused the AMYBO account write access to it (its key needs Default Group Permissions Read/Write, and the group's Library Editing must allow members)"
+					: String((e as Error)?.message ?? e);
+			// An older note stays known (never synced, and deleted once the group is fixed); tried again at the next look.
+			notes[gid] = { ...(cur ?? { why: '' }), error: error.slice(0, 300) };
+			await this.saveNotes();
+			await log(this.db, -gid, 'note-failed', error);
+			return error;
+		}
+	}
+
+	/** The group is fine now (or no longer ours to check): its note goes. Never throws, but for Zotero asking us to wait. */
+	async removeNote(gid: number) {
+		const notes = await this.notes();
+		const cur = notes[gid];
+		if (!cur) return;
+		const gk = this.env.ZOTERO_GROUP_KEY!;
+		try {
+			if (cur.key) {
+				let version = cur.version ?? 0;
+				for (let attempt = 0; ; attempt++) {
+					const r = await this.client.request('DELETE', `/groups/${gid}/items/${cur.key}`, gk, { headers: { 'If-Unmodified-Since-Version': String(version) }, okStatuses: [404, 412] });
+					if (r.status !== 412) break;
+					// Edited in the group since: deleted all the same (it is ours), at its new version, once.
+					if (attempt) throw new Error('Zotero refused the delete twice (412)');
+					const now = await this.client.request<{ version?: number }>('GET', `/groups/${gid}/items/${cur.key}`, gk, { okStatuses: [404] });
+					if (now.status === 404) break;
+					version = Number(now.data?.version ?? now.version ?? 0);
+				}
+				await log(this.db, -gid, 'note-removed', cur.key);
+			}
+			delete notes[gid];
+			await this.saveNotes();
+		} catch (e) {
+			if (e instanceof ZoteroPause || e instanceof OutOfBudget) throw e;
+			// Kept: still never synced (its key is known), and tried again next time.
+			await log(this.db, -gid, 'note-remove-failed', String((e as Error)?.message ?? e));
+		}
 	}
 
 	/**
@@ -665,6 +844,7 @@ class Run {
 				this.amyboUid ||= Number(await getMeta(this.db, 'amybo_uid')) || 0;
 				const g = (await user(() => this.client.get<{ data?: GroupData }>(`/groups/${gid}`, key))).data?.data ?? {};
 				this.gates.set(gid, this.amyboUid ? groupGate(g, this.amyboUid) : 'cannot be checked (the AMYBO account is not known)');
+				this.gateProblems.set(gid, this.amyboUid ? groupProblems(g, this.amyboUid) : []);
 			}
 			return this.gates.get(gid) ?? null;
 		};
@@ -683,17 +863,28 @@ class Run {
 					rep.status = 'refused';
 					await updatePerson(this.db, p.user_id, { status: 'refused', stop_reason: why, pending: null, scan: null });
 					await log(this.db, p.user_id, 'refused', why);
+					const noteError = await this.leaveNote(gid, this.gateProblems.get(gid) ?? []);
 					const reported = parseJson<Record<string, string>>(await getMeta(this.db, 'nokey_reported'), {});
 					if (reported[gid] !== why) {
 						reported[gid] = why;
 						await setMeta(this.db, 'nokey_reported', JSON.stringify(reported));
 						await notifyAdmin(this.env, 'Zotero sync: groups shared with the AMYBO account', [
-							`No longer synced: "${rep.name}" (group ${gid}, owner ${p.owner_id ?? '?'}) ${why}. Ask the owner to change it in the group's settings on zotero.org; it is picked up within the hour after.`,
+							`No longer synced: "${rep.name}" (group ${gid}, owner ${p.owner_id ?? '?'}) ${why}. Ask the owner to change it in the group's Library Settings on zotero.org; it is picked up within the hour after.${noteLine(noteError)}`,
 						]);
 					}
 					return rep;
 				}
+				await this.removeNote(gid);
 			}
+			// Never synced: anything the AMYBO account made in a group source (its fix-it note above all), known by who made
+			// it (meta.createdByUser) or, when only keys are listed, by the note's key.
+			if (inGroup) this.amyboUid ||= Number(await getMeta(this.db, 'amybo_uid')) || 0;
+			const noteKey = inGroup ? (await this.notes())[source.slice('groups/'.length)]?.key : undefined;
+			const ours = (o: ZObj) => o.key === noteKey || (this.amyboUid > 0 && o.meta?.createdByUser?.id === this.amyboUid);
+			// A group source is its owner's papers: anything another member of the group made is theirs to share, not the owner's.
+			const ownerId = inGroup ? (viaAmybo ? p.owner_id : p.user_id) ?? 0 : 0;
+			const byOther = (o: ZObj) => ownerId > 0 && o.meta?.createdByUser?.id != null && o.meta.createdByUser.id !== ownerId;
+			const skip = (o: ZObj) => ours(o) || byOther(o);
 			// The collection: found again if it was renamed, deleted or made after signing up. A group source is all of it.
 			let ck = inGroup ? LIBRARY_ROOT : p.collection_key;
 			if (!inGroup && (!ck || p.status === 'no-collection')) {
@@ -714,7 +905,7 @@ class Run {
 			// The person's folders: AMYBO closed and every folder under it, at any depth. Read only when needed.
 			let tree: FolderTree | null = null;
 			const folders = async () => (tree ??= await user(() => this.userFolders(source, key)));
-			const ctx = { ck: ck!, folders, source };
+			const ctx = { ck: ck!, folders, source, byOther };
 
 			const failures = parseJson<Record<string, number>>(p.failures, {});
 			const saveFailures = () => updatePerson(this.db, p.user_id, { failures: Object.keys(failures).length ? JSON.stringify(failures) : null });
@@ -768,7 +959,7 @@ class Run {
 							scan.done.push(c);
 							await updatePerson(this.db, p.user_id, { scan: JSON.stringify(scan) });
 						}
-						for (const k of scan.members) members.add(k);
+						for (const k of scan.members) if (k !== noteKey) members.add(k);
 						if (since) {
 							const r = await user(() => this.client.getAll<ZObj>(`${U}/items?since=${since}&format=json&includeTrashed=1`, key));
 							changes = r?.items ?? [];
@@ -790,7 +981,7 @@ class Run {
 						}
 						for (const o of changes) {
 							if (typeof o.data.parentItem === 'string') continue;
-							if (!o.data.deleted && (inGroup || (o.data.collections ?? []).some((c) => sub.has(c)))) members.add(o.key);
+							if (!o.data.deleted && !skip(o) && (inGroup || (o.data.collections ?? []).some((c) => sub.has(c)))) members.add(o.key);
 							else members.delete(o.key);
 						}
 						for (const k of deletedKeys) members.delete(k);
@@ -804,6 +995,7 @@ class Run {
 					const childOwner = new Map<string, string>();
 					for (const r of rows.values()) for (const c of parseJson<string[]>(r.children, [])) childOwner.set(c, r.source_key);
 					for (const o of changes) {
+						if (skip(o)) continue;
 						const parent = typeof o.data.parentItem === 'string' ? o.data.parentItem : o.key;
 						const owner = members.has(parent) ? parent : childOwner.get(parent);
 						if (owner && members.has(owner)) affected.add(owner);
@@ -849,7 +1041,7 @@ class Run {
 				for (const k of batch) {
 					const src = byKey.get(k);
 					try {
-						if (src && !src.data.deleted && !src.data.parentItem) await this.item(p, key, src, rows.get(k), rep, user, ctx);
+						if (src && !src.data.deleted && !src.data.parentItem && !skip(src)) await this.item(p, key, src, rows.get(k), rep, user, ctx);
 						if (k in failures) {
 							delete failures[k];
 							await saveFailures();
@@ -930,7 +1122,7 @@ class Run {
 		]);
 	}
 	/** One paper: find or make its group copy, then its notes and its highlights note. */
-	private async item(p: PersonRow, key: string, src: ZObj, row: ItemRow | undefined, rep: PersonReport, user: <T>(fn: () => Promise<T>) => Promise<T>, ctx: { ck: string; folders: () => Promise<FolderTree>; source: string }) {
+	private async item(p: PersonRow, key: string, src: ZObj, row: ItemRow | undefined, rep: PersonReport, user: <T>(fn: () => Promise<T>) => Promise<T>, ctx: { ck: string; folders: () => Promise<FolderTree>; source: string; byOther: (o: ZObj) => boolean }) {
 		const U = `/${ctx.source}`;
 		// Its folders under AMYBO closed (several if it sits in several; AMYBO closed itself is the empty path).
 		const tree = await ctx.folders();
@@ -960,11 +1152,11 @@ class Run {
 		}
 		// Children: notes are copied; attachments are only looked into for highlights and comments, never sent.
 		const children = src.meta?.numChildren === 0 ? [] : (await user(() => this.client.getAll<ZObj>(`${U}/items/${src.key}/children?format=json`, key)))?.items ?? [];
-		const notes = children.filter((c) => c.data.itemType === 'note' && !c.data.deleted);
+		const notes = children.filter((c) => c.data.itemType === 'note' && !c.data.deleted && !ctx.byOther(c));
 		const annotations: Annotation[] = [];
 		for (const a of children.filter((c) => c.data.itemType === 'attachment' && (c.meta?.numChildren ?? 0) > 0)) {
 			const an = await user(() => this.client.getAll<ZObj>(`${U}/items/${a.key}/children?format=json`, key));
-			for (const x of an?.items ?? []) if (x.data.itemType === 'annotation') annotations.push(x as Annotation);
+			for (const x of an?.items ?? []) if (x.data.itemType === 'annotation' && !ctx.byOther(x)) annotations.push(x as Annotation);
 		}
 		const childKeys = children.map((c) => c.key);
 
@@ -1053,7 +1245,22 @@ class Run {
 
 		// Highlights and comments, as one note.
 		let annotNote = row?.annot_note ?? null;
-		const html = annotationsNote(annotations, p.display_name || p.username || 'a member');
+		const who = p.display_name || p.username || 'a member';
+		// A no-key group's row is named after the group, so the note names the group's owner instead: the name they gave
+		// Zotero, else their user name, as the paper itself says (and remembered); none known, no name.
+		let from: string | null = p.display_name || p.username || null;
+		if (p.via === 'amybo') {
+			const by = src.meta?.createdByUser;
+			const seen = by && by.id === p.owner_id ? by.name?.trim() || by.username?.trim() || null : null;
+			if (seen && seen !== p.owner_name) {
+				await updatePerson(this.db, p.user_id, { owner_name: seen });
+				p.owner_name = seen;
+			}
+			from = seen || p.owner_name || null;
+		}
+		const cut = { capped: false };
+		const html = annotationsNote(annotations, from, cut);
+		let wroteNote = false;
 		if (html) {
 			const payload: ZoteroData = { itemType: 'note', parentItem: groupKey, note: html, tags: [], collections: [], relations: {} };
 			const existing = annotNote ? await this.look.byKey(annotNote) : undefined;
@@ -1062,13 +1269,30 @@ class Run {
 				if (differs(next, existing.data)) {
 					await this.put(existing, next);
 					rep.highlightNotes++;
+					wroteNote = true;
 				}
 			} else if (!annotNote) {
 				annotNote = (await this.create([payload]))[0];
 				rep.highlightNotes++;
+				wroteNote = true;
+			}
+		} else if (annotNote) {
+			// Every highlight and comment is gone from the paper: the note this sync made goes too (a note someone else binned or
+			// deleted in the group is left as it is).
+			const existing = await this.look.byKey(annotNote);
+			if (existing && !existing.trashed) {
+				await this.remove(existing);
+				annotNote = null;
 			}
 		}
-		await putItem(this.db, { ...base, group_key: groupKey, state: 'synced', reason: null, title, children: JSON.stringify(childKeys), pushed_tags: JSON.stringify(srcTags), synced_at: nowIso(), removed_at: null, notes: JSON.stringify(noteMap), annot_note: annotNote, payload_hash: await hashHex(canon(src.data)), folders: JSON.stringify(folderKeys), unmatched });
+		// The admin is told once a paper, the first time its highlights note is shortened.
+		if (cut.capped && !row?.capped) {
+			await notifyAdmin(this.env, `Zotero sync: highlights shortened on a paper from ${who}`, [
+				`Paper: ${title}`,
+				'The highlight text on this paper was shortened in the AMYBO group.',
+			]);
+		}
+		await putItem(this.db, { ...base, group_key: groupKey, state: 'synced', reason: null, title, children: JSON.stringify(childKeys), pushed_tags: JSON.stringify(srcTags), synced_at: nowIso(), removed_at: null, notes: JSON.stringify(noteMap), annot_note: annotNote, payload_hash: await hashHex(canon(src.data)), folders: JSON.stringify(folderKeys), unmatched, capped: cut.capped || row?.capped ? 1 : null });
 	}
 
 	/** POST new objects to the group, only if the group has not changed since the index was read (else StaleIndex). */
@@ -1099,6 +1323,19 @@ class Run {
 		}));
 		await setMeta(this.db, 'group_version', String(this.groupVersion));
 		return keys as string[];
+	}
+
+	/** Delete one group object, only if it is still the version the index holds. */
+	private async remove(entry: GroupEntry) {
+		const gk = this.env.ZOTERO_GROUP_KEY!;
+		try {
+			await this.group(() => this.client.request('DELETE', `/groups/${this.G}/items/${entry.key}`, gk, { headers: { 'If-Unmodified-Since-Version': String(entry.version) }, okStatuses: [404] }));
+		} catch (e) {
+			if (e instanceof ZoteroHttpError && e.status === 412) throw new StaleIndex(`${entry.key} changed in the group meanwhile`);
+			throw e;
+		}
+		this.wrote = true;
+		await dropIndex(this.db, [entry.key]);
 	}
 
 	/** Replace one group object, only if it is still the version the index holds. */

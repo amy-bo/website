@@ -4,6 +4,7 @@ import starlight from '@astrojs/starlight';
 import tailwindcss from '@tailwindcss/vite';
 import alpinejs from '@astrojs/alpinejs';
 import sitemap from '@astrojs/sitemap';
+import rehypeExternalLinks from './src/lib/rehype-external-links.mjs';
 
 // https://astro.build/config
 export default defineConfig({
@@ -11,6 +12,8 @@ export default defineConfig({
 	trailingSlash: 'ignore',
 	// Markdown images (the old Hugo pages) get a srcset for phone-sized screens instead of one full-size file.
 	image: { layout: 'constrained' },
+	// Links to other sites open in a new tab (src/lib/rehype-external-links.mjs).
+	markdown: { rehypePlugins: [rehypeExternalLinks] },
 	integrations: [
 		// Listed before Starlight so it uses this one: keeps the registration-only pages out of the sitemap.
 		sitemap({ filter: (page) => !/\/events\/(confirm|manage|check-email)\/|\/admin\/|\/links\/edit\/|\/zotero\//.test(page) }),
@@ -34,6 +37,8 @@ export default defineConfig({
 			},
 			lastUpdated: false,
 			head: [
+				// Links to other sites open in a new tab: the header, footer and component links (Markdown links get it at build time).
+				{ tag: 'script', content: `document.addEventListener('DOMContentLoaded',()=>{for(const a of document.querySelectorAll('a[href^="http"]')){if(/^https?:\\/\\/([a-z0-9-]+\\.)*amybo\\.org(\\/|$|[?#])/i.test(a.href))continue;a.target='_blank';const r=new Set(a.rel.split(/\\s+/).filter(Boolean));r.add('noopener');a.rel=[...r].join(' ');}});` },
 				{ tag: 'meta', attrs: { property: 'og:image', content: 'https://amybo.org/og.png' } },
 				{ tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
 				{ tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
