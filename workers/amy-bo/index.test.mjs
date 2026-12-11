@@ -46,3 +46,24 @@ test('amy.bo/event is the next event, temporarily', async () => {
 	assert.equal(r.status, 302);
 	assert.equal(r.headers.get('location'), 'https://amybo.org/events/2026-11-13-london/');
 });
+test('amy.bo/remote goes to the application page on the main site', async () => {
+	for (const p of ['/remote', '/remote/']) {
+		const r = await get(p);
+		assert.equal(r.status, 302);
+		assert.equal(r.headers.get('location'), `https://amybo.org${p}`);
+	}
+});
+test('amy.bo/AEP02buildall goes to the live AEP guide, temporarily, until the build-all page is live', async () => {
+	for (const p of ['/AEP02buildall', '/aep02buildall/']) {
+		const r = await get(p);
+		assert.equal(r.status, 302);
+		assert.equal(r.headers.get('location'), 'https://docs.electropioreactor.org/AEP/');
+	}
+});
+test('amy.bo/preview goes to the AEP0.2 training preview, temporarily', async () => {
+	for (const p of ['/preview', '/Preview/']) {
+		const r = await get(p);
+		assert.equal(r.status, 302);
+		assert.equal(r.headers.get('location'), 'https://aep02-training-preview.amybo-4p1.pages.dev/preview/');
+	}
+});

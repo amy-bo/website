@@ -13,7 +13,7 @@ export default defineConfig({
 	image: { layout: 'constrained' },
 	integrations: [
 		// Listed before Starlight so it uses this one: keeps the registration-only pages out of the sitemap.
-		sitemap({ filter: (page) => !/\/events\/(confirm|manage|check-email)\/|\/admin\/|\/links\/edit\//.test(page) }),
+		sitemap({ filter: (page) => !/\/events\/(confirm|manage|check-email)\/|\/admin\/|\/links\/edit\/|\/zotero\//.test(page) }),
 		starlight({
 			title: 'AMYBO',
 			locales: { root: { label: 'English', lang: 'en-GB' } },
@@ -98,6 +98,7 @@ export default defineConfig({
 						{ label: 'Community experiments', slug: 'experiments/community_experiments' },
 						{ label: 'Experimental protocols', slug: 'experiments/protocols' },
 						{ label: 'Hardware', slug: 'experiments/hardware' },
+						{ label: 'Remote access', slug: 'remote' },
 						{ label: 'Submit an experiment', slug: 'experiments/submit' },
 					],
 				},
