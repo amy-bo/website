@@ -1,0 +1,81 @@
+---
+title: Sync your closed-access papers to the AMYBO Zotero group
+description: Share the details and notes of your closed-access AMYBO papers with the AMYBO Zotero group automatically, without their PDFs.
+source: new
+sidebar:
+  hidden: true
+pagefind: false
+editUrl: false
+tableOfContents: false
+head:
+  - tag: meta
+    attrs: { name: robots, content: noindex }
+---
+
+import SyncForm from '../../../components/zotero/SyncForm.astro';
+import NoKeyWay from '../../../components/zotero/NoKeyWay.astro';
+
+The AMYBO Zotero group is becoming public. Closed-access PDFs can't be shared publicly, but their details and our notes on them can. This page sets that up once: from then on, your closed-access AMYBO papers are copied to the group automatically, details only, until you stop it.
+
+<NoKeyWay>
+
+There are three ways to do it. Pick one; each takes about five minutes.
+
+### Way 1 (recommended): a private group, with AMYBO added, and no key
+
+Safest: you paste nothing here, and we can only ever see that one group.
+
+1. Make a group at [Zotero's new-group page](https://www.zotero.org/groups/new). Call it something like `My AMYBO closed papers`, choose **Private Membership**, and press **Create Group**.
+2. In the group's settings on zotero.org, set **File Editing** to **No one**. Then no PDF is ever stored in the group on zotero.org. (Your own copies of the PDFs stay in your library.)
+3. In the group's member settings, invite the AMYBO Zotero account, <NoKeyWay name />. We accept the invitation, usually within a day. Don't invite anyone else: only you and the AMYBO account may be in the group.
+4. In Zotero, drag your closed-access AMYBO papers into the group. Make folders in it if you like: each paper goes into the AMYBO group's folder of the same name.
+
+That's all: within an hour of us joining, your papers start to appear in the AMYBO group, details only. A group that allows files, is public or has anyone else in it is not synced, and we'll tell you. To stop, remove the AMYBO account from your group.
+
+</NoKeyWay>
+
+<NoKeyWay off>
+
+There are two ways to do it. Pick one; each takes about five minutes.
+
+</NoKeyWay>
+
+<NoKeyWay>
+
+### Way 2: a private group of your own, with a read-only key
+
+</NoKeyWay>
+
+<NoKeyWay off>
+
+### Way 1 (recommended): a private group of your own, with a read-only key
+
+</NoKeyWay>
+
+A private group with only you in it, and a key that can read only that group.
+
+1. Make a group at [Zotero's new-group page](https://www.zotero.org/groups/new). Call it something like `My AMYBO closed papers`, choose **Private Membership**, and press **Create Group**. It must be your own group, with nobody else in it. In its settings on zotero.org, set **File Editing** to **No one**, so no PDF is ever stored in it on zotero.org. Then, in Zotero, drag your closed-access AMYBO papers into it. Make folders in it if you like: each paper goes into the AMYBO group's folder of the same name.
+2. Make a key at [Zotero's new-key page](https://www.zotero.org/settings/keys/new). Name it `AMYBO sync`. Under **Personal Library**, leave every box unticked. Set **Default Group Permissions** to **None**. Under **Specific Groups**, tick **Per Group Permissions** and choose **Read Only** for your new group only. Press **Save Key** and copy the key, then paste it below.
+
+<NoKeyWay>
+
+### Way 3: a collection in your own library, with a key
+
+</NoKeyWay>
+
+<NoKeyWay off>
+
+### Way 2: a collection in your own library, with a key
+
+</NoKeyWay>
+
+Simplest if you'd rather keep everything in My Library, but **this key can read your whole personal library**, not just AMYBO closed. Zotero has no way to limit a key to one collection. The sync only ever reads AMYBO closed, but you are trusting us with that.
+
+1. In Zotero, make a collection called **AMYBO closed** in My Library and put your closed-access AMYBO papers in it, with their PDFs as usual.
+2. Make a key at [Zotero's new-key page](https://www.zotero.org/settings/keys/new). Name it `AMYBO sync`. Under **Personal Library** tick **Allow library access** and **Allow notes access** only. Leave **Allow write access** and **Allow file access** unticked, and set **Default Group Permissions** to **None**. Press **Save Key** and copy the key, then paste it below.
+
+For either key, paste it here. The page works out which way you chose.
+
+<SyncForm contactHref="https://contact.andeye.com/?source=amybo.org&subject=Zotero%20sync" />
+
+**What we keep:** your Zotero user number and name, which group or collection to read, and your key, encrypted. <NoKeyWay>For the no-key way we keep no key: the AMYBO account reads the group you invited it to. </NoKeyWay>We use your key only to read your group or AMYBO closed, and the notes and highlights on their papers; it cannot change anything in your Zotero. Stopping deletes our copy of the key at once. [More](/privacy/#zotero-sync)

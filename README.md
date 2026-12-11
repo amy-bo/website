@@ -100,10 +100,126 @@ Students open [amybo.org/glasgow](https://amybo.org/glasgow) (or amy.bo/glasgow)
 
 - **Questions** are added and edited from the slides with no deploy: `PUT /questions/<id>` (or `POST /questions` with the id in the body) and `DELETE /questions/<id>`, with the presenter token. They live in D1 (`glasgow_qdefs`); `src/glasgow/sets.ts` only seeds a set the first time it is used, and holds each lecture's title and dates. Seed questions are one set per lecture, with number questions (range, step, linear or log scale, bins for the slide's histogram) and short text questions (one answer per phone, or `multiple` for a word cloud: many answers each, counted in `words`), and choice questions (2 to 8 labelled options, one tap each on the phone; results give `counts` per option). To add a lecture, add a set and point `ACTIVE_SET` at it.
 - **API** (`functions/api/glasgow/`, open to any origin so a slide opened from a file can use it): `GET state`, `GET results?q=`, `POST answer {q, value, device}`, and, with the `X-Presenter-Token` header, `POST current {q}` (or `{q: null}`) and `POST hide {q, id, hidden}` to take a text off the results.
+- **More question types** (29 Nov): **order** (`{"type":"order","prompt","items":[3–7 texts],"correct":[indices or items]}`; the phone shuffles the items, the student drags or uses ↑/↓ and sends `value: [item indices, top first]`; `/results` gives `answers [{id, order, at, team}]`, `meanRank` per item and `ranking`), **tap** (`{"type":"tap","prompt","image":"/api/glasgow/image/…","alt","regions":[{"id":"A","label","color":"#rrggbb","rect":[x,y,w,h]} or {"points":[[x,y],…]}], "correct":"A"}`, 2–6 regions in 0–1 picture coordinates, ids and colours defaulted; the phone shows the coloured lettered buttons at once and adds the tappable picture when it loads; `value` is the region id; results like a choice plus `regions` and `picks[].region`), and a **scale** on number questions (`"scale": {"min":1,"max":5,"labels":["left","right"]}`, stored as `display: "scale"`; buttons for up to 11 whole numbers, else a labelled slider; results are number `values`). `correct` is never in `/state`: only `/results` with the presenter token shows it, with `scores` (order: Kendall tau distance, closest first, earliest on ties) or `picks[].correct` and `winner`.
+- **The lecture's name** on the phones' header: `POST /lecture {"lecture": "Ethics"}` (presenter; `null` goes back to the set's logo), sent by each deck when it opens; `/state` gives it as `lecture`. On a tap question with its picture loaded, the lettered buttons sit beside the picture, each joined to its part by a line in its colour and its own dash pattern, and each part carries its letter (never colour alone).
+- **Re-asks** ("before and after"): `PUT /questions/<new> {"reaskOf": "<id>"}` copies the original (anything else sent overrides; the type must match). `GET /results?q=<new>&compare=1` returns `before`, `after`, `perPhone` (`both`, `changed`, `same`, `onlyBefore`, `onlyAfter`, `changes [{from, to, changed, team}]`, `moves[from][to]` for choices; never a device id) and `teams [{team, before, after}]`. When the original survives only as restored frozen totals, `beforeRestored: true`, `perPhone: null` and `perPhoneNote` says why.
+- **Pictures** for tap questions: `POST /image` with the presenter token and the picture as the body (PNG, JPEG, WebP or GIF, 1.5 MB at most, checked by its first bytes) returns `{url: "/api/glasgow/image/<random>.png"}`; `GET` serves it (cached a year), `DELETE` removes it. Kept in D1 (`glasgow_images`), not the link pages' R2 bucket, whose sweep deletes anything no link page uses. A static file under `public/glasgow/` works as `image` too. They are the presenter's slides, nothing about the audience, so they have no delete date.
 - **Hands up and questions** (`src/glasgow/audience.ts`), always on the page whatever the poll: `POST hand {device, up}` (re-sent every minute while up; a hand not re-sent for 3 minutes counts as down) and `POST question {device, text}` (up to 500 characters, any number, one a second per phone, no word filter: a record for the presenter). With the token: `GET audience` (hands up and every question with the slide it came in on), `POST slide {n, key}`, `POST question/answered {id, answered}`, `POST hands/clear`, and `POST clear` (`{q}` deletes that question's answers; `{all: true}` deletes every answer, lowers every hand and empties the questions list, keeping the questions and hand events in the record).
 - **Presenter token:** a secret `GLASGOW_PRESENTER_TOKEN` on the Cloudflare Pages project (Settings, Variables and Secrets, Production), never in the repo. Pages picks it up on the next deployment. Without it nobody can switch questions.
 - **Data:** three `glasgow_` tables in the registrations database, created by the API on first use (`src/glasgow/db.ts`). Answers are deleted after the set's `deleteAfter` (30 days after the lecture) by the cron Worker (`workers/cron/index.ts`, which runs Events&I's jobs and then this). Rate limits: 12 answers a minute per device, 120 per address, counted against a keyed hash of the address that is cleared within the hour.
 - **Tests:** `node --test tests/glasgow.test.mjs`, and `npm run build:test && npm run test:glasgow` against a local database.
+
+## Remote access to electroPioreactors (amybo.org/remote)
+
+People apply at [amybo.org/remote](https://amybo.org/remote/) (amy.bo/remote redirects there); an admin assigns them to an experiment at [amybo.org/admin/remote](https://amybo.org/admin/remote/); and only the people assigned to an experiment can then sign in to its Pi. This site never logs anyone in to a Pi: each Pi runs a **Cloudflare Tunnel** (no inbound ports) at its own hostname, for example `remote-glasgow.amybo.org`, guarded by its own **Cloudflare Access** application, where people sign in with a one-time code Cloudflare emails them. The Pi set-up is in the AMYBO-MC repository, `Remote/`.
+
+- **Two addresses only:** [amy.bo/remote](https://amy.bo/remote) (everything a student needs; it redirects to amybo.org/remote) and [amybo.org/admin/remote](https://amybo.org/admin/remote/) (the organiser).
+- **Signing up:** an email address (for the one-time sign-in codes), a **public user name** (2 to 24 letters, digits, spaces, hyphens or underscores; unique; shown to others and in the bioreactor's log in place of the email address), a class code, and one tick box agreeing to the log. A second box, unticked to start with and naming nobody, shares the person's email and sign-in and time record with their course supervisor: each class code either requires it (the default) or leaves it optional, as the organiser sets on the admin page; the consent is stored with its time (`supervisor_consent_at`). Nothing else is asked for. Spam protection: honeypot, Turnstile (action `amybo-remote-apply`).
+- **Class codes** (`amy.bo/remote?CODE`): the organiser makes one per experiment on the admin page (8 random characters from A–Z and 0–9, about 2.8 × 10^12 possibilities; a last day, by default the course's; replace or revoke at any time; shown with its link and a QR code, and the list of people who signed up with it, each with **Remove**). A live code makes signing up immediate (`POST /api/remote/join`): no approval and no confirmation email; the address goes on the Access policy at once, and Cloudflare's emailed one-time code then proves the person owns it. The answer is the same for an address already on file, and never changes a name in use. Wrong codes are counted per caller (100 an hour, by a keyed hash of the address, never the address; raised from 10 for the 4 Dec 2026 class, see TODO.md) and overall (500 an hour); then even a right code is refused until the hour passes. At most 300 sign-ups an hour. After signing up the page shows "Getting your access ready…" for 20 s before the bioreactor's sign-in, because Cloudflare silently sends no login code to an address it has not yet applied to the policy; the sign-in step says "No code within a minute? Press Send login code again." The code is shown on a lecture screen, so it only keeps strangers out.
+- **Without a code:** the same form is an application (`POST /api/remote/apply`): a confirmation email (double opt-in, `/remote/confirm/`), then the organiser assigns or rejects it. At most 3 resent confirm emails per address and 60 new applications an hour.
+- **The cookie** (optional, the person's own choice): ticking "Remember this browser", or pressing "Consent to cookies to bypass future logins" on the sign-in step, sets `amybo_remote` (the experiment's number, `Path=/remote`, until the day after the last day, 180 days at most). `functions/remote/_middleware.ts` then sends that browser from /remote straight to the experiment's address while it is open; `/remote/?form` always shows the page, with "Forget this browser". Without the cookie, the page's "I signed up without cookie consent" button shows the short sign-in step. Cloudflare's own sign-in cookie on the Pi's address is strictly necessary and separate.
+- **Names for the Pi:** `GET /api/remote/names?hostname=…` (the Pis' audit token) gives each let-in person's public name keyed by the SHA-256 of their email address, so the Pi's audit proxy writes names, not addresses, in the experiment log, and holds no list of addresses. The organisers appear as "AMYBO admin".
+- **Admin page:** a line at the top saying whether every Access policy is in sync; experiments (name, Pi hostname, status planned/open/closed, last day of the course, the Access application id, offered on the form) and applications (assign or move, unassign, reject, delete). An experiment lets its assigned people in only while it is open and up to its last day; the admins (`ADMIN_EMAILS`) are always on its list, so the policy is never empty. Assigning someone emails them the Pi's link once Cloudflare has the new list; otherwise "Email access links" sends the waiting ones.
+- **Access sync:** with the Pages secrets `CF_ACCESS_API_TOKEN` (an API token with only *Account › Access: Apps and Policies › Edit*) and `CF_ACCOUNT_ID`, every change writes the experiment's list into the Allow policy of its Access application (the one named "AMYBO remote…", or its only Allow policy) through the Cloudflare API: only its email rules are replaced, everything else is sent back as it was, and the result is read back and compared. It refuses the admin pages' own application (`ACCESS_AUD`), an application that does not protect the experiment's hostname, and a reusable policy shared with other applications. Without the secrets or the application id, the admin page shows the list to paste into the policy by hand and a button to say it is done. The cron Worker re-checks every hour and, given the same two secrets, takes people off when a course ends.
+- **Withdrawing:** every access email has a link to `/remote/withdraw/`, which deletes the application and takes the person off the list (the organisers are emailed if the list must be updated by hand).
+- **Ending an experiment** (Martin: "we'll only use their email addresses for login purposes and will delete them when we end the experiment"): the **End experiment** button on /admin/remote/ (with a confirm), or the cron Worker the day after the experiment's last day (UK date), closes it and deletes every application for it (assigned, waiting, rejected, unconfirmed). It brings the Access policy down to the admins, revokes the application's sessions (`revoke_tokens`), and for each person who was let in, revokes their sessions (`organizations/revoke_user`) and deletes them from Zero Trust's user list (`access/users`). Only anonymous counts stay, in `remote_experiment_records`. The last two need the token to also have *Access: Organizations, Identity Providers, and Groups Revoke* and *Access: Users Edit*. Whatever Cloudflare could not do is shown once on the page, with the exact addresses to remove; they are not stored. After an automatic end, the organisers get the steps by email, with no addresses. Unassigning, rejecting, deleting or withdrawing someone who was assigned also signs them out and removes them from Cloudflare. The organisers' "new application" email carries no personal details.
+- **Time spent** (organiser only, on `/admin/remote/activity/`): each Pi's audit proxy sends `POST /api/remote/presence`, one beat per person per minute in which their browser made a request or held a connection open, keyed by the SHA-256 of the email address (no address is sent or stored with the minutes). The page groups them into sessions (a gap of more than 10 minutes starts a new one) and shows, per public name with the email, the total, the sessions and Cloudflare's sign-ins. Two CSV downloads per experiment: the whole time record, and **Export for the supervisor**, which holds only the people who ticked the sharing box and leaves out IP addresses and countries. It is time connected, not time working: a page left open still counts.
+- **Retention:** sign-ups (email address and public name) are deleted when the experiment ends (the day after its last day, or End experiment, which makes today the last day); the record of who changed what and the time-spent minutes 30 days after the last day, here and on the Pi; wrong-code counts after a day.
+- **Data:** tables `remote_experiments`, `remote_applications`, `remote_experiment_records`, `remote_actions`, `remote_class_codes`, `remote_join_attempts` and `remote_presence` (migrations `0014` to `0017`; `0015_remote_end_experiment.sql` which renames the first experiment to Martin's "AEP remote users" at `remote.amybo.org`). Besides ending, the cron Worker deletes unconfirmed applications after 3 days, and applications linked to no experiment after 180. See the [privacy notice](https://amybo.org/privacy/#remote-access-to-electropioreactors).
+- **Code and tests:** `src/remote/` (`core.ts` rules, `access.ts` Cloudflare API, `server.ts` handlers, emails and deletion), routes in `functions/api/remote/`, `functions/api/admin/remote.ts` and `functions/admin/remote/`, pages in `src/content/docs/remote/` with `src/components/remote/`. `node --test tests/remote.test.mjs` runs the real code on node:sqlite with every migration, the dev outbox and a fake Cloudflare API. `npm run build:test && npm run test:remote` drives the pages in Chromium and WebKit at iPhone size against `wrangler pages dev` and a stand-in for Cloudflare's API (needs playwright-core: set `PLAYWRIGHT_CORE` to an install if it is not in `node_modules`).
+
+## Zotero sync of closed-access papers (amybo.org/zotero/sync)
+
+A one-time sign-up: a member pastes a **read-only** Zotero key (own library + notes, no write, no files), and from then on
+every paper in their My Library collection **AMYBO closed** into the AMYBO group library
+(`ZOTERO_GROUP_ID`, 6719845), within about 5 minutes while they are adding papers, within the hour otherwise (6 hours after a
+quiet week), until they press Stop on that page or delete the key at zotero.org.
+
+- **No key (recommended):** the person makes a private group, sets File Editing to "No one", and invites the AMYBO
+  Zotero account (`AMYBO_ZOTERO_ACCOUNT` in `src/zotero/core.ts`), whose key is `ZOTERO_GROUP_KEY` (AMYBO
+  Read/Write, Default Group Permissions Read Only). At most hourly (`ZOTERO_DISCOVER`, `DISCOVER_MS`) the cron lists the
+  account's groups (`/users/<id>/groups`); each one other than AMYBO and not already shared with a key becomes a source
+  (row `user_id = -<group id>`, `via = 'amybo'`, `owner_id`), synced exactly like a group key's, if `groupGate` passes:
+  `type` Private, `libraryReading` members, `fileEditing` none. Otherwise the admin is emailed once. A group the account
+  leaves (or that is deleted) drops out; its copies stay. Invitations must be accepted by hand from the AMYBO account.
+- **Two ways to sign up (`classifyKey` in `src/zotero/core.ts`, migration `0022`, `zotero_people.source`): a
+  personal-library key (AMYBO closed in My Library; Zotero cannot limit such a key to one collection, so it can read the
+  whole personal library, and the page says so), or the recommended way, a key with no personal access and read-only
+  access to exactly one group of the person's own (not the AMYBO group). Write access, "all groups" and several groups
+  are refused; a public group or one with other members is warned about. A group source is all of that group: its
+  top-level items stand for AMYBO closed's own, its folders for the sub-folders. Copies link back with
+  `owl:sameAs http://zotero.org/groups/<id>/items/<key>`. One sign-up per Zotero user: signing up with the other kind
+  replaces the first (the old source's papers keep their group copies, no longer updated).
+- **Folders:** papers in AMYBO closed and in every folder inside it, at any depth (`src/zotero/folders.ts`). A paper's
+  path under AMYBO closed (e.g. Fermentation › Yeast) is matched to the group's folders: names compared ignoring case,
+  accents, surrounding spaces and punctuation, with "&" as "and" and a trailing plural "s" dropped; first the whole path
+  from the group's top, then the deepest folder's name if exactly one group folder anywhere has it, then the same two
+  tests for each ancestor, nearest first. A paper in several folders goes in each match. With no match it goes in one
+  folder, `ZOTERO_INCOMING_COLLECTION` ("Incoming closed access"), found by name or made once: the only group folder this
+  code ever makes. Each path without a full match is emailed to `NOTIFY_EMAIL` once (with its paper count; also in the
+  cron log, `zotero_log` and the person's status on the sync page), and again once when the group gets a folder that
+  matches it; papers already in Incoming are not moved. Folders are set when the copy is made and, when the person moves
+  the paper (its folders changed, `zotero_items.folders`, migration `0021`), the newly matching folder is added. Nothing
+  is ever taken out of a group folder, and a copy already filed in the group does not also go into Incoming. Papers
+  directly in AMYBO closed go to `ZOTERO_GROUP_COLLECTION` if set, else stay unfiled. A 304 reads no folders. Changes are found with one
+  `items?since=` request for the whole library (plus `deleted?since=`), filtered to the folders under AMYBO closed;
+  only the first look (or a folder new under it) lists folders one by one, saved as it goes so it can span runs.
+- **Limits per run:** `ZOTERO_MAX_REQUESTS` Zotero requests (one person gets at most 60% of what is left while others
+  wait) and `ZOTERO_MAX_D1` D1 queries (default 700, inside Workers Paid's 1,000). A paper failing 5 checks in a row is
+  given up on (state `failed`, admin emailed once) until the person changes it.
+- **What goes:** item fields, creators, abstract, DOI, tags, child notes, and PDF highlights and comments as one child
+  note. Every copy gets the tag `Closed Access`. **Never** files or attachments (not read, never sent).
+- **No duplicates:** an existing group copy is found by the earlier mapping, by `owl:sameAs` on the My Library item (what a
+  drag leaves, as on Martin's first 50), or by `owl:sameAs` on the group item (what this sync writes, so Zotero desktop
+  treats them as linked items and a later drag by hand makes no second copy). The same DOI or title without a link is
+  reported and left alone.
+- **Adaptive polling (the default):** the cron Worker runs every 5 minutes and checks a person every
+  `ZOTERO_ACTIVE_MINUTES` (5) while their library has changed within the last `ZOTERO_ACTIVE_WINDOW_MINUTES` (60), and
+  every `ZOTERO_IDLE_MINUTES` (60) otherwise, and every `ZOTERO_DORMANT_MINUTES` (360) once there has been no activity
+  for `ZOTERO_DORMANT_AFTER_DAYS` (7; before any change is seen, the sign-up counts as activity). A change is a check Zotero answers 200 (the library version went up); it is
+  recorded in `zotero_people.last_change_at` (migration `0019`), so each change starts the hour again. A check with
+  nothing changed is one request answered 304 and reads no item rows from D1. At most 20 people and
+  `ZOTERO_MAX_REQUESTS` a run, people with recent changes first, then the longest overdue.
+- **"Open Zotero" link (wake):** Start syncing also answers a wake token and the collection key, shown as a
+  bookmarkable link and button, "Zotero" (the line above it says new papers are shared within about 5 minutes):
+  `/zotero/sync/#wake=<token>&c=<collection key>` (`src/zotero/wake-link.ts`; in the fragment, so neither reaches a
+  server log). Opening it calls `POST /api/zotero/wake`, then sends the person on to
+  `https://www.zotero.org/mylibrary/collections/<collection key>` (or `https://www.zotero.org/mylibrary` without one),
+  whether the wake worked, was limited, failed or took over 3 s. The wake makes that one person due at once and active
+  (`last_change_at` = now), so the next cron run, within 5 minutes, checks them first and then every 5 minutes for the
+  hour, from any tier. The token is 24 random bytes, stored only as a hash (`wake_hash`, migration `0020`), can do
+  nothing else (not stop, not read status), is replaced on a new Start and deleted on Stop; the answer names nobody. At
+  most one wake a minute per person (`woken_at`), plus the per-address limit. The check runs in the cron Worker, which
+  alone holds the group key, so a wake is "within 5 minutes", not instant.
+- **Push (off by default):** the `ZoteroStream` Durable Object (`workers/cron/stream.ts`, logic in `src/zotero/stream.ts`, SQLite-backed as
+  the Workers Free plan requires) keeps one WebSocket to Zotero's [streaming API](https://www.zotero.org/support/dev/web_api/v3/streaming_api)
+  with each person's key subscribed to their own library only. A `topicUpdated` runs that person's sync 30 s after the last
+  change of a burst (at most 3 minutes after the first). A key Zotero refuses closes the whole connection (code 4403), so
+  keys are subscribed one at a time; the refused person is synced at once (a 403 there revokes them as below) and left out
+  of the next connection. A watchdog alarm every minute runs due syncs, reconnects with backoff, picks up sign-ups and
+  stops from D1, and every 2 minutes re-sends one subscription to prove the line is alive (a line left quiet for 10 minutes was found dead
+  in testing). Keys are held in memory only.
+  Only with `ZOTERO_PUSH = "true"` does the cron start the object; with `"false"` (the default since 10 Dec 2026) it is
+  never addressed, so never created. The class and its migration stay declared, so it can be turned on later.
+- **Incremental:** a sync reads only what changed, with Zotero's `since` versions; nothing changed costs one request
+  (304). With push on, set `ZOTERO_SYNC_MINUTES = "1440"` too: one fixed interval for everyone, so the cron's check
+  becomes a daily backup for anything the stream missed. A D1 run lock keeps a push and the cron from syncing at once.
+  `ZOTERO_DRY_RUN = "true"` reads everything and refuses every write before it leaves, for a first look. A first big sync carries on every 5 minutes within `ZOTERO_MAX_REQUESTS`
+  (default 35 a run on the Workers free plan, 500 with `PAID_PLAN=true`). Backoff and Retry-After are obeyed; writes carry
+  `If-Unmodified-Since-Version` (and `Zotero-Write-Token` on creates).
+- **Removed from the collection:** the group copy stays and is no longer updated (logged). A copy deleted in the group is
+  not made again. This code never deletes anything in the group.
+- **Stopping:** Stop (stop token or the key) deletes the stored key at once. A key that Zotero refuses (403) marks the
+  person `revoked`, drops their key and emails `NOTIFY_EMAIL`.
+- **Keys at rest:** AES-256-GCM under `ZOTERO_KEY_SECRET` (a secret on the Pages project and the cron Worker, same value).
+  The group write key `ZOTERO_GROUP_KEY` is a secret on the cron Worker only. Without both, the cron does nothing.
+
+Code: `src/zotero/` (`core.ts` mapping and matching, `api.ts` Zotero client, `sync.ts` the sync run, `stream.ts` the push,
+`server.ts` the page's API), `workers/cron/stream.ts`, `functions/api/zotero/`, `src/components/zotero/SyncForm.astro`, `src/content/docs/zotero/sync.mdx`, tables in
+`eventsandeye/migrations/0018_zotero_sync.sql` and `0019_zotero_adaptive.sql`. Tests: `tests/zotero.test.mjs` against an in-memory Zotero
+(`tests/helpers/zotero-fake.mjs`) loaded with a recorded, sanitised fixture; `tests/zotero-stream.test.mjs` drives the push with a stand-in for
+stream.zotero.org that behaves as the real one does. A read-only dry run against real libraries:
+`node scripts/zotero-dry-run.mjs --hdr <file with "Zotero-API-Key: ...">` (every non-GET is refused before it leaves).
 
 ## Deploying from GitHub (the quick route)
 
