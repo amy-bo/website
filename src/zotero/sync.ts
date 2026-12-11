@@ -1247,11 +1247,11 @@ class Run {
 		let annotNote = row?.annot_note ?? null;
 		const who = p.display_name || p.username || 'a member';
 		// A no-key group's row is named after the group, so the note names the group's owner instead: the name they gave
-		// Zotero, else their user name, as the paper itself says (and remembered); none known, no name.
+		// Zotero user name, else their name, as the paper itself says (and remembered); none known, no name.
 		let from: string | null = p.display_name || p.username || null;
 		if (p.via === 'amybo') {
 			const by = src.meta?.createdByUser;
-			const seen = by && by.id === p.owner_id ? by.name?.trim() || by.username?.trim() || null : null;
+			const seen = by && by.id === p.owner_id ? by.username?.trim() || by.name?.trim() || null : null;
 			if (seen && seen !== p.owner_name) {
 				await updatePerson(this.db, p.user_id, { owner_name: seen });
 				p.owner_name = seen;

@@ -2189,15 +2189,15 @@ async function noKeyHighlights(w, gid = OWN) {
 	return w.z.group.children(groupCopyOf(w, 'OPAPER01').key).find((k) => /Highlights and comments/.test(k.data.note)).data.note;
 }
 
-test('no key: the highlights note names the owner (their name, else user name), never the group; none known, no name', async () => {
-	// The owner's name, as they gave it to Zotero.
+test('no key: the highlights note names the owner by Zotero user name, never the group; none known, no name', async () => {
+	// The owner's Zotero user name, even when they also gave a name.
 	const a = noKeyWorld([[OWN, { name: 'Closed group of Jane' }]]);
 	a.own.names = { [OWNER]: 'Jane Example' };
 	const na = await noKeyHighlights(a);
-	assert.match(na, /Copied automatically from Jane Example's Zotero by amybo\.org/);
-	assert.doesNotMatch(na, /Closed group of Jane/);
-	assert.equal(personRow(a, -OWN).owner_name, 'Jane Example');
-	// No name: their user name.
+	assert.match(na, /Copied automatically from user8000001's Zotero by amybo\.org/);
+	assert.doesNotMatch(na, /Closed group of Jane|Jane Example/);
+	assert.equal(personRow(a, -OWN).owner_name, 'user8000001');
+	// No name given: still their user name.
 	const b = noKeyWorld([[OWN, { name: 'Closed group of Jane' }]]);
 	const nb = await noKeyHighlights(b);
 	assert.match(nb, /Copied automatically from user8000001's Zotero by amybo\.org/);
