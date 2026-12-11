@@ -2,6 +2,10 @@
 
 Done work on amybo.org, newest first. Open work is in [TODO.md](TODO.md).
 
+## 2026-12-11
+
+- [x] **TODO tidied after the events** — The Glasgow lecture item is closed (the lecture ran on 25 November with live polling); the London event items that only applied before 13 November (dinner instructions, tour hosts, event facts, programme) are marked moot; the forum feed is confirmed working on Cloudflare, leaving only how to keep it fresh between deploys.
+
 ## 2026-11-25
 
 - [x] **Glasgow lecture: a backup results screen** — [amybo.org/glasgow/results](https://amybo.org/glasgow/results) (and amy.bo/glasgow/results) shows the current question's live results, legible from the back of a room: bars with the counts on coloured swatches for choices, dots on an axis with the median for numbers, a word cloud for text. A closed Presenter panel takes the token (kept in that browser only) and then lists the questions to switch between, with Stop voting and Clear this poll behind a confirm. A static page using the existing API only: no server change.
