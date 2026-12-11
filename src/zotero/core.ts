@@ -347,15 +347,31 @@ const para = (s: string) => s.split(/\n+/).map((l) => l.trim()).filter(Boolean).
 /** Quoted highlight text is kept short. */
 export const QUOTE_WORDS_EACH = 50;
 export const QUOTE_WORDS_PAPER = 300;
+/** Text with no spaces (Chinese, Japanese, a PDF that lost its spaces) counts as one word, so length is bounded too: 8 characters to a word. */
+export const QUOTE_CHARS_EACH = QUOTE_WORDS_EACH * 8;
+export const QUOTE_CHARS_PAPER = QUOTE_WORDS_PAPER * 8;
 const words = (s: string) => s.split(/\s+/).filter(Boolean);
+/** The start of `text`: `maxWords` words and `maxChars` characters at most (whole characters, never half a surrogate pair). */
+function shorten(text: string, maxWords: number, maxChars: number): { text: string; cut: boolean } {
+	const w = words(text);
+	let out = w.slice(0, Math.max(0, maxWords)).join(' ');
+	let cut = w.length > maxWords;
+	const chars = Array.from(out);
+	if (chars.length > maxChars) {
+		out = chars.slice(0, Math.max(0, maxChars)).join('').trimEnd();
+		cut = true;
+	}
+	return { text: out, cut };
+}
 
 /**
  * One note holding every highlight and comment on the paper's attachments, in reading order, as text only (no images,
- * no file). Null when there are none. Highlighted text is capped (QUOTE_WORDS_EACH, QUOTE_WORDS_PAPER); comments and
- * page numbers are kept in full. `out.capped` says whether any text was cut.
+ * no file). Null when there are none. Highlighted text is kept short (QUOTE_WORDS_*, QUOTE_CHARS_*); comments and
+ * page numbers are kept in full. `out.capped` says whether any text was cut short.
  */
 export function annotationsNote(annotations: Annotation[], who: string, out?: { capped: boolean }): string | null {
-	let left = QUOTE_WORDS_PAPER;
+	let wordsLeft = QUOTE_WORDS_PAPER;
+	let charsLeft = QUOTE_CHARS_PAPER;
 	let capped = false;
 	const list = annotations
 		.filter((a) => a.data.itemType === 'annotation' && !a.data.deleted)
@@ -370,11 +386,11 @@ export function annotationsNote(annotations: Annotation[], who: string, out?: { 
 		const tagLine = tags.length ? `<p>Tags: ${esc(tags.join(', '))}</p>` : '';
 		const type = d.annotationType ?? 'highlight';
 		if ((type === 'highlight' || type === 'underline') && text) {
-			const w = words(text);
-			const n = Math.min(w.length, QUOTE_WORDS_EACH, left);
-			left -= n;
-			if (n < w.length) capped = true;
-			if (n > 0) parts.push(`<blockquote><p>“${esc(w.slice(0, n).join(' '))}${n < w.length ? ' …' : ''}”${page}</p></blockquote>${para(comment)}${tagLine}`);
+			const q = shorten(text, Math.min(QUOTE_WORDS_EACH, wordsLeft), Math.min(QUOTE_CHARS_EACH, charsLeft));
+			wordsLeft -= words(q.text).length;
+			charsLeft -= Array.from(q.text).length;
+			if (q.cut) capped = true;
+			if (q.text) parts.push(`<blockquote><p>“${esc(q.text)}${q.cut ? ' …' : ''}”${page}</p></blockquote>${para(comment)}${tagLine}`);
 			else parts.push(`<p>[Highlight${page}]</p>${para(comment)}${tagLine}`);
 		}
 		else if (type === 'image' || type === 'ink') parts.push(`<p>[${type === 'ink' ? 'Drawing' : 'Picture'}${page}]</p>${para(comment)}${tagLine}`);

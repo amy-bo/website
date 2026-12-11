@@ -10,14 +10,15 @@
 // - An existing linked group copy (owl:sameAs on either side, as Martin's first 50 have from his drag) is updated, never
 //   duplicated. The same DOI or title in the group without a link is reported and left alone.
 // - A paper taken out of the collection keeps its group copy, which is no longer updated. A group copy someone deleted is
-//   not made again. Nothing in the group is ever deleted by this code.
+//   not made again. Nothing in the group is ever deleted by this code but what it made itself: its highlights note on a
+//   paper that has no highlights left, and the fix-it note in a group that has been put right.
 // - Writes carry If-Unmodified-Since-Version, so a change made in the group meanwhile is never overwritten blind.
 import type { D1Database } from '@cloudflare/workers-types';
 import { sendEmail } from '../../eventsandeye/src/email';
 import { type Env as EventsEnv, notifyEmail } from '../../eventsandeye/src/env';
 import { DryRunRefused, OutOfBudget, ZoteroClient, ZoteroHttpError, ZoteroPause, writeToken } from './api';
 import {
-	annotationsNote, QUOTE_WORDS_EACH, QUOTE_WORDS_PAPER, type Annotation, COLLECTION_NAME, decryptKey, differs, findGroupCopy, type GroupEntry, groupKeysFromRelations, hashHex, canon,
+	annotationsNote, type Annotation, COLLECTION_NAME, decryptKey, differs, findGroupCopy, type GroupEntry, groupKeysFromRelations, hashHex, canon,
 	isGroupSource, mapItem, mapNote, type Match, sourceItemUri, type ZoteroData,
 } from './core';
 import { type FolderTree, fileInto, findFolderByName, folderTree, matchFolder, pathUnder, readPath, subtree } from './folders';
@@ -627,15 +628,16 @@ class Run {
 
 	/**
 	 * Leave (or bring up to date) the note telling a refused group's owner what to change: one standalone note at the top
-	 * of their group, written by the AMYBO account. Not written again while the reasons stay the same. Null if the note
-	 * is there; else why it could not be left (the admin's email says so). Never throws, but for Zotero asking us to wait.
+	 * of their group, written by the AMYBO account. Not written again while the reasons stay the same, but looked for at
+	 * each check: one the owner deleted or binned is left again. Null if the note is there; else why it could not be left
+	 * (the admin's email says so). Never throws, but for Zotero asking us to wait.
 	 */
 	async leaveNote(gid: number, problems: GateProblem[]): Promise<string | null> {
 		if (!problems.length) return "the group's settings could not be checked";
 		const notes = await this.notes();
 		const cur = notes[gid];
 		const why = problems.join(',');
-		if (cur?.key && cur.why === why && !cur.error) return null;
+		const same = !!cur?.key && cur.why === why && !cur.error;
 		const gk = this.env.ZOTERO_GROUP_KEY!;
 		const note = fixNoteHtml(gid, problems, (this.env.ZOTERO_AMYBO_ACCOUNT ?? '').trim());
 		type W = { successful?: Record<string, { key: string; version?: number }>; unchanged?: Record<string, string>; failed?: Record<string, { code: number; message: string }> };
@@ -651,8 +653,13 @@ class Run {
 			return { code: f?.code ?? 0, message: f?.message ?? 'no answer' };
 		};
 		try {
-			let res = await post(cur?.key, cur?.version);
-			if ('code' in res && cur?.key) {
+			let res: Awaited<ReturnType<typeof post>>;
+			if (same) {
+				const there = await this.client.request<{ data?: { deleted?: boolean | number } }>('GET', `/groups/${gid}/items/${cur!.key}`, gk, { okStatuses: [404] });
+				if (there.status !== 404 && !there.data?.data?.deleted) return null;
+				res = await post();
+			} else res = await post(cur?.key, cur?.version);
+			if (!same && 'code' in res && cur?.key) {
 				// Changed or deleted in the group since (by its owner): read it again and update it, or leave a new one.
 				const now = await this.client.request<{ version?: number }>('GET', `/groups/${gid}/items/${cur.key}`, gk, { okStatuses: [404] });
 				res = now.status === 404 ? await post() : await post(cur.key, Number(now.data?.version ?? now.version ?? 0));
@@ -663,7 +670,7 @@ class Run {
 			await log(this.db, -gid, 'note-left', `${res.key}: ${why}`);
 			return null;
 		} catch (e) {
-			if (e instanceof ZoteroPause) throw e;
+			if (e instanceof ZoteroPause || e instanceof OutOfBudget) throw e;
 			const error =
 				e instanceof ZoteroHttpError && e.status === 403
 					? "Zotero refused the AMYBO account write access to it (its key needs Default Group Permissions Read/Write, and the group's Library Editing must allow members)"
@@ -699,7 +706,7 @@ class Run {
 			delete notes[gid];
 			await this.saveNotes();
 		} catch (e) {
-			if (e instanceof ZoteroPause) throw e;
+			if (e instanceof ZoteroPause || e instanceof OutOfBudget) throw e;
 			// Kept: still never synced (its key is known), and tried again next time.
 			await log(this.db, -gid, 'note-remove-failed', String((e as Error)?.message ?? e));
 		}
@@ -855,6 +862,10 @@ class Run {
 			if (inGroup) this.amyboUid ||= Number(await getMeta(this.db, 'amybo_uid')) || 0;
 			const noteKey = inGroup ? (await this.notes())[source.slice('groups/'.length)]?.key : undefined;
 			const ours = (o: ZObj) => o.key === noteKey || (this.amyboUid > 0 && o.meta?.createdByUser?.id === this.amyboUid);
+			// A group source is its owner's papers: anything another member of the group made is theirs to share, not the owner's.
+			const ownerId = inGroup ? (viaAmybo ? p.owner_id : p.user_id) ?? 0 : 0;
+			const byOther = (o: ZObj) => ownerId > 0 && o.meta?.createdByUser?.id != null && o.meta.createdByUser.id !== ownerId;
+			const skip = (o: ZObj) => ours(o) || byOther(o);
 			// The collection: found again if it was renamed, deleted or made after signing up. A group source is all of it.
 			let ck = inGroup ? LIBRARY_ROOT : p.collection_key;
 			if (!inGroup && (!ck || p.status === 'no-collection')) {
@@ -875,7 +886,7 @@ class Run {
 			// The person's folders: AMYBO closed and every folder under it, at any depth. Read only when needed.
 			let tree: FolderTree | null = null;
 			const folders = async () => (tree ??= await user(() => this.userFolders(source, key)));
-			const ctx = { ck: ck!, folders, source };
+			const ctx = { ck: ck!, folders, source, byOther };
 
 			const failures = parseJson<Record<string, number>>(p.failures, {});
 			const saveFailures = () => updatePerson(this.db, p.user_id, { failures: Object.keys(failures).length ? JSON.stringify(failures) : null });
@@ -951,7 +962,7 @@ class Run {
 						}
 						for (const o of changes) {
 							if (typeof o.data.parentItem === 'string') continue;
-							if (!o.data.deleted && !ours(o) && (inGroup || (o.data.collections ?? []).some((c) => sub.has(c)))) members.add(o.key);
+							if (!o.data.deleted && !skip(o) && (inGroup || (o.data.collections ?? []).some((c) => sub.has(c)))) members.add(o.key);
 							else members.delete(o.key);
 						}
 						for (const k of deletedKeys) members.delete(k);
@@ -965,7 +976,7 @@ class Run {
 					const childOwner = new Map<string, string>();
 					for (const r of rows.values()) for (const c of parseJson<string[]>(r.children, [])) childOwner.set(c, r.source_key);
 					for (const o of changes) {
-						if (ours(o)) continue;
+						if (skip(o)) continue;
 						const parent = typeof o.data.parentItem === 'string' ? o.data.parentItem : o.key;
 						const owner = members.has(parent) ? parent : childOwner.get(parent);
 						if (owner && members.has(owner)) affected.add(owner);
@@ -1011,7 +1022,7 @@ class Run {
 				for (const k of batch) {
 					const src = byKey.get(k);
 					try {
-						if (src && !src.data.deleted && !src.data.parentItem && !ours(src)) await this.item(p, key, src, rows.get(k), rep, user, ctx);
+						if (src && !src.data.deleted && !src.data.parentItem && !skip(src)) await this.item(p, key, src, rows.get(k), rep, user, ctx);
 						if (k in failures) {
 							delete failures[k];
 							await saveFailures();
@@ -1092,7 +1103,7 @@ class Run {
 		]);
 	}
 	/** One paper: find or make its group copy, then its notes and its highlights note. */
-	private async item(p: PersonRow, key: string, src: ZObj, row: ItemRow | undefined, rep: PersonReport, user: <T>(fn: () => Promise<T>) => Promise<T>, ctx: { ck: string; folders: () => Promise<FolderTree>; source: string }) {
+	private async item(p: PersonRow, key: string, src: ZObj, row: ItemRow | undefined, rep: PersonReport, user: <T>(fn: () => Promise<T>) => Promise<T>, ctx: { ck: string; folders: () => Promise<FolderTree>; source: string; byOther: (o: ZObj) => boolean }) {
 		const U = `/${ctx.source}`;
 		// Its folders under AMYBO closed (several if it sits in several; AMYBO closed itself is the empty path).
 		const tree = await ctx.folders();
@@ -1122,11 +1133,11 @@ class Run {
 		}
 		// Children: notes are copied; attachments are only looked into for highlights and comments, never sent.
 		const children = src.meta?.numChildren === 0 ? [] : (await user(() => this.client.getAll<ZObj>(`${U}/items/${src.key}/children?format=json`, key)))?.items ?? [];
-		const notes = children.filter((c) => c.data.itemType === 'note' && !c.data.deleted);
+		const notes = children.filter((c) => c.data.itemType === 'note' && !c.data.deleted && !ctx.byOther(c));
 		const annotations: Annotation[] = [];
 		for (const a of children.filter((c) => c.data.itemType === 'attachment' && (c.meta?.numChildren ?? 0) > 0)) {
 			const an = await user(() => this.client.getAll<ZObj>(`${U}/items/${a.key}/children?format=json`, key));
-			for (const x of an?.items ?? []) if (x.data.itemType === 'annotation') annotations.push(x as Annotation);
+			for (const x of an?.items ?? []) if (x.data.itemType === 'annotation' && !ctx.byOther(x)) annotations.push(x as Annotation);
 		}
 		const childKeys = children.map((c) => c.key);
 
@@ -1234,14 +1245,23 @@ class Run {
 				rep.highlightNotes++;
 				wroteNote = true;
 			}
-			if (wroteNote && cut.capped) {
-				await notifyAdmin(this.env, `Zotero sync: highlights shortened on a paper from ${who}`, [
-					`Paper: ${title}`,
-					`The highlighted text on this paper went over the copyright limits (${QUOTE_WORDS_EACH} words a highlight, ${QUOTE_WORDS_PAPER} a paper), so the quotes in the AMYBO group were shortened. Comments and page numbers are kept in full.`,
-				]);
+		} else if (annotNote) {
+			// Every highlight and comment is gone from the paper: the note this sync made goes too (a note someone else binned or
+			// deleted in the group is left as it is).
+			const existing = await this.look.byKey(annotNote);
+			if (existing && !existing.trashed) {
+				await this.remove(existing);
+				annotNote = null;
 			}
 		}
-		await putItem(this.db, { ...base, group_key: groupKey, state: 'synced', reason: null, title, children: JSON.stringify(childKeys), pushed_tags: JSON.stringify(srcTags), synced_at: nowIso(), removed_at: null, notes: JSON.stringify(noteMap), annot_note: annotNote, payload_hash: await hashHex(canon(src.data)), folders: JSON.stringify(folderKeys), unmatched });
+		// The admin is told once a paper, the first time its highlights note is shortened.
+		if (cut.capped && !row?.capped) {
+			await notifyAdmin(this.env, `Zotero sync: highlights shortened on a paper from ${who}`, [
+				`Paper: ${title}`,
+				'The highlight text on this paper was shortened in the AMYBO group.',
+			]);
+		}
+		await putItem(this.db, { ...base, group_key: groupKey, state: 'synced', reason: null, title, children: JSON.stringify(childKeys), pushed_tags: JSON.stringify(srcTags), synced_at: nowIso(), removed_at: null, notes: JSON.stringify(noteMap), annot_note: annotNote, payload_hash: await hashHex(canon(src.data)), folders: JSON.stringify(folderKeys), unmatched, capped: cut.capped || row?.capped ? 1 : null });
 	}
 
 	/** POST new objects to the group, only if the group has not changed since the index was read (else StaleIndex). */
@@ -1272,6 +1292,19 @@ class Run {
 		}));
 		await setMeta(this.db, 'group_version', String(this.groupVersion));
 		return keys as string[];
+	}
+
+	/** Delete one group object, only if it is still the version the index holds. */
+	private async remove(entry: GroupEntry) {
+		const gk = this.env.ZOTERO_GROUP_KEY!;
+		try {
+			await this.group(() => this.client.request('DELETE', `/groups/${this.G}/items/${entry.key}`, gk, { headers: { 'If-Unmodified-Since-Version': String(entry.version) }, okStatuses: [404] }));
+		} catch (e) {
+			if (e instanceof ZoteroHttpError && e.status === 412) throw new StaleIndex(`${entry.key} changed in the group meanwhile`);
+			throw e;
+		}
+		this.wrote = true;
+		await dropIndex(this.db, [entry.key]);
 	}
 
 	/** Replace one group object, only if it is still the version the index holds. */

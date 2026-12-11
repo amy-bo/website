@@ -2,14 +2,23 @@
 // The no-key way on the Zotero sync page: its content is shown only when the AMYBO Zotero account's user name is set,
 // or, with `off`, only when it is not. `name` renders the name itself. One setting for the page and the cron alike:
 // ZOTERO_AMYBO_ACCOUNT in workers/cron/wrangler.toml, read here at build time (empty: the no-key way is off).
+// `contact` renders the "contact us" link for an invitation that has not been accepted, with the account's name in its
+// message; `group` renders a link to the AMYBO group (ZOTERO_GROUP_ID in the same file). Both show whatever the setting.
 import cronToml from '../../../workers/cron/wrangler.toml?raw';
 
 interface Props {
 	off?: boolean;
 	name?: boolean;
+	contact?: boolean;
+	group?: boolean;
 }
-const account = /^ZOTERO_AMYBO_ACCOUNT\s*=\s*"([^"]*)"/m.exec(cronToml)?.[1]?.trim() ?? '';
-const { off = false, name = false } = Astro.props;
+const setting = (n: string) => new RegExp(`^${n}\\s*=\\s*"([^"]*)"`, 'm').exec(cronToml)?.[1]?.trim() ?? '';
+const account = setting('ZOTERO_AMYBO_ACCOUNT');
+const { off = false, name = false, contact = false, group = false } = Astro.props;
+const contactHref =
+	'https://contact.andeye.com/?source=amybo.org&cb=AMYBO%20Zotero&cb=News%20from%20AMYBO&cb=Volunteering%20with%20AMYBO&cb=AMYBO%20events' +
+	`&subject=${encodeURIComponent('Zotero sync: invitation not accepted')}` +
+	`&message=${encodeURIComponent(`I invited ${account} to my Zotero group more than 2 working days ago, and it hasn't been accepted yet.\n\nMy group's name: AMYBO closed - \nMy Zotero user name: \nWhen I invited ${account}: `)}`;
 ---
 
-{name ? <strong>{account}</strong> : Boolean(account) !== off && <slot />}
+{contact ? <a href={contactHref}>contact us</a> : group ? <a href={`https://www.zotero.org/groups/${setting('ZOTERO_GROUP_ID')}`}>AMYBO group</a> : name ? <strong>{account}</strong> : Boolean(account) !== off && <slot />}

@@ -1848,3 +1848,275 @@ test('no key: the note cannot be written (no write access, or Library Editing ad
 	assert.equal(amyboMade(w.own).length, 1);
 	assert.equal(mail().length, 1);
 });
+
+// ---------- highlight text kept short (review 14) ----------
+
+const hlAnn = (k, i, text, type = 'highlight') => ({ key: k, data: { itemType: 'annotation', annotationType: type, annotationText: text, annotationComment: `c${i}`, annotationPageLabel: String(i), annotationSortIndex: String(i).padStart(5, '0') } });
+const quotes = (html) => [...html.matchAll(/“([^”]*)”/g)].map((m) => m[1].replace(/ …$/, ''));
+const nWords = (n) => Array.from({ length: n }, (_, i) => `w${i}`).join(' ');
+
+test('highlight text: exactly 50 words is kept whole; 51 is cut to 50', () => {
+	const out = { capped: true };
+	const whole = core.annotationsNote([hlAnn('A', 1, nWords(50))], 'Alex', out);
+	assert.equal(out.capped, false);
+	assert.deepEqual(quotes(whole), [nWords(50)]);
+	assert.doesNotMatch(whole, /…/);
+	const more = core.annotationsNote([hlAnn('A', 1, nWords(51))], 'Alex', out);
+	assert.equal(out.capped, true);
+	assert.deepEqual(quotes(more), [nWords(50)]);
+	assert.match(more, /w49 …”/);
+});
+
+test('highlight text with no spaces (CJK, a PDF that lost its spaces) is kept short by length too', () => {
+	const out = { capped: false };
+	const cjk = '蛋白质'.repeat(400);
+	const html = core.annotationsNote([hlAnn('A', 1, cjk)], 'Alex', out);
+	assert.equal(out.capped, true);
+	assert.equal(Array.from(quotes(html)[0]).length, core.QUOTE_CHARS_EACH);
+	const lost = core.annotationsNote([hlAnn('A', 1, 'x'.repeat(5000))], 'Alex', out);
+	assert.equal(quotes(lost)[0].length, core.QUOTE_CHARS_EACH);
+	// Whole paper: many such highlights stop at the paper's length, the rest keep only comment and page.
+	const many = core.annotationsNote(Array.from({ length: 12 }, (_, i) => hlAnn(`K${i}`, i, 'y'.repeat(1000))), 'Alex', out);
+	assert.equal(quotes(many).reduce((a, q) => a + q.length, 0), core.QUOTE_CHARS_PAPER);
+	assert.match(many, /\[Highlight \(p\. 11\)\]/);
+	// Emoji and other characters outside the basic plane are never split in half.
+	const emoji = core.annotationsNote([hlAnn('A', 1, '😀'.repeat(1000))], 'Alex', out);
+	assert.equal(quotes(emoji)[0], '😀'.repeat(core.QUOTE_CHARS_EACH));
+	// Normal text is not touched by the length rule.
+	const normal = core.annotationsNote([hlAnn('A', 1, nWords(50))], 'Alex', out);
+	assert.equal(out.capped, false);
+	assert.ok(normal.includes(nWords(50)));
+});
+
+test('underlines are kept short like highlights', () => {
+	const out = { capped: false };
+	const html = core.annotationsNote([hlAnn('A', 1, nWords(80), 'underline'), hlAnn('B', 2, 'z'.repeat(900), 'underline')], 'Alex', out);
+	assert.equal(out.capped, true);
+	const [a, b] = quotes(html);
+	assert.equal(a.split(' ').length, core.QUOTE_WORDS_EACH);
+	assert.equal(b.length, core.QUOTE_CHARS_EACH);
+});
+
+test('several PDFs on one paper share one budget, in reading order across them', () => {
+	const pdf = (n) => (a) => ({ ...a, data: { ...a.data, parentItem: `PDF${n}` } });
+	const first = Array.from({ length: 4 }, (_, i) => pdf(1)(hlAnn(`A${i}`, i, nWords(80))));
+	const second = Array.from({ length: 4 }, (_, i) => pdf(2)(hlAnn(`B${i}`, i, nWords(80))));
+	const out = { capped: false };
+	const html = core.annotationsNote([...second, ...first], 'Alex', out);
+	assert.equal(out.capped, true);
+	assert.equal(quotes(html).reduce((a, q) => a + q.split(' ').length, 0), core.QUOTE_WORDS_PAPER, 'both PDFs together, not 300 each');
+	assert.equal((html.match(/<blockquote>/g) ?? []).length, 6, 'the first six highlights (50 words each) fill it');
+	assert.equal((html.match(/\[Highlight/g) ?? []).length, 2);
+});
+
+/** The paper from addPaper with a second PDF; eight long highlights between the two. */
+function addTwoPdfs(w) {
+	addPaper(w);
+	w.z.user.put('NEWPDF02', { itemType: 'attachment', parentItem: 'NEWPAPR1', linkMode: 'imported_file', title: 'Supplement', contentType: 'application/pdf', filename: 's.pdf', md5: 'def', mtime: 1, tags: [], relations: {} });
+	for (let i = 0; i < 4; i++) {
+		w.z.user.put(`LONGA00${i}`, { itemType: 'annotation', parentItem: 'NEWPDF01', annotationType: 'highlight', annotationText: nWords(80), annotationComment: `main ${i}`, annotationPageLabel: String(10 + i), annotationSortIndex: `0001${i}`, tags: [] });
+		w.z.user.put(`LONGB00${i}`, { itemType: 'annotation', parentItem: 'NEWPDF02', annotationType: 'highlight', annotationText: nWords(80), annotationComment: `supp ${i}`, annotationPageLabel: String(20 + i), annotationSortIndex: `0002${i}`, tags: [] });
+	}
+}
+const highlightsOf = (w, key = 'NEWPAPR1') => w.z.group.children(itemRow(w, key).group_key).find((k) => k.data.note.includes('Highlights and comments'));
+const shortenedMail = (w) => outbox(w).filter((m) => /highlights shortened/.test(m.subject));
+
+test('a paper with highlights over several PDFs: one note, kept short; the admin told once, in plain words', async () => {
+	const w = world();
+	await signUp(w);
+	addTwoPdfs(w);
+	await run(w);
+	const total = quotes(highlightsOf(w).data.note).reduce((a, q) => a + q.split(' ').length, 0);
+	assert.ok(total <= core.QUOTE_WORDS_PAPER);
+	assert.match(highlightsOf(w).data.note, /main 3/);
+	assert.match(highlightsOf(w).data.note, /supp 3/, 'comments from both PDFs are kept in full');
+	assert.equal(itemRow(w, 'NEWPAPR1').capped, 1);
+	assert.equal(shortenedMail(w).length, 1);
+	const body = shortenedMail(w)[0].text_body;
+	assert.match(body, /Paper: Hydrogen-oxidising/);
+	assert.match(body, /highlight text on this paper was shortened/);
+	assert.doesNotMatch(body, /copyright|limit|\d+ words|\b300\b|\b50\b/i);
+	// A later change to the same paper (even to its highlights): no second email.
+	w.z.user.edit('LONGA000', { annotationComment: 'edited comment' });
+	due(w);
+	await run(w);
+	assert.match(highlightsOf(w).data.note, /edited comment/);
+	assert.equal(shortenedMail(w).length, 1, 'once a paper');
+});
+
+test('deploy: papers that already have a highlights note are checked once more, so older notes are shortened too', async () => {
+	const w = world();
+	await signUp(w);
+	addTwoPdfs(w);
+	await run(w);
+	const note = highlightsOf(w);
+	// How it was before this change: a longer note, no flag.
+	const longText = Array.from({ length: 6 }, (_, i) => `<blockquote><p>“${nWords(80)}” (p. ${i})</p></blockquote>`).join('');
+	w.z.group.edit(note.key, { note: `<div data-schema-version="9"><h1>Highlights and comments</h1>${longText}</div>` });
+	w.DB.raw.exec('UPDATE zotero_items SET capped = NULL');
+	const mail = shortenedMail(w).length;
+	const sql = readFileSync(new URL('0023_zotero_highlights_once.sql', MIGRATIONS), 'utf8');
+	w.DB.raw.exec(sql.slice(sql.indexOf('UPDATE zotero_people')));
+	assert.deepEqual(JSON.parse(person(w).pending), ['NEWPAPR1']);
+	assert.equal(person(w).next_due, 0);
+	// Nothing else changed in Zotero, and it is not time yet: the next run still works through them.
+	w.z.calls.length = 0;
+	await run(w);
+	const total = quotes(highlightsOf(w).data.note).reduce((a, q) => a + q.split(' ').length, 0);
+	assert.ok(total <= core.QUOTE_WORDS_PAPER, 'shortened again');
+	assert.equal(person(w).pending, null);
+	assert.equal(shortenedMail(w).length, mail + 1);
+	assert.equal(itemRow(w, 'NEWPAPR1').capped, 1);
+	// Applying it again changes nothing: no paper left to mark without a highlights note, and none re-marked by mistake.
+	w.DB.raw.exec('DELETE FROM zotero_items');
+	w.DB.raw.exec(sql.slice(sql.indexOf('UPDATE zotero_people')));
+	assert.equal(person(w).pending, null);
+});
+
+test('every highlight and comment gone from a paper: the highlights note this sync made goes too', async () => {
+	const w = world();
+	await signUp(w);
+	addPaper(w);
+	await run(w);
+	const key = itemRow(w, 'NEWPAPR1').annot_note;
+	assert.ok(w.z.group.objects.has(key));
+	w.z.user.edit('NEWANN01', { deleted: true });
+	w.z.user.edit('NEWANN02', { deleted: true });
+	due(w);
+	await run(w);
+	assert.ok(!w.z.group.objects.has(key), 'deleted in the group');
+	assert.equal(itemRow(w, 'NEWPAPR1').annot_note, null);
+	assert.ok(w.z.group.children(itemRow(w, 'NEWPAPR1').group_key).every((k) => !k.data.note.includes('Highlights and comments')));
+	// A new highlight later makes a new note.
+	w.z.user.put('NEWANN09', { itemType: 'annotation', parentItem: 'NEWPDF01', annotationType: 'highlight', annotationText: 'back again', annotationPageLabel: '1', annotationSortIndex: '00001', tags: [] });
+	due(w);
+	await run(w);
+	assert.match(highlightsOf(w).data.note, /back again/);
+});
+
+// ---------- a group source is its owner's papers (review 14) ----------
+
+test('group source: papers, notes and highlights another member of the group made are not synced', async () => {
+	const w = groupWorld();
+	const by = (key, id) => (w.own.objects.get(key).createdBy = id);
+	const OTHER = 8000009;
+	ownPaper(w, 'OPAPER01', []);
+	ownPaper(w, 'OPAPER02', []);
+	w.own.put('ONOTE001', { itemType: 'note', parentItem: 'OPAPER01', note: '<p>Owner notes.</p>', tags: [], collections: [], relations: {} });
+	w.own.put('ONOTE002', { itemType: 'note', parentItem: 'OPAPER01', note: '<p>Member notes.</p>', tags: [], collections: [], relations: {} });
+	w.own.put('OPDF0001', { itemType: 'attachment', parentItem: 'OPAPER01', linkMode: 'imported_file', title: 'PDF', contentType: 'application/pdf', filename: 'p.pdf', tags: [], relations: {} });
+	w.own.put('OANN0001', { itemType: 'annotation', parentItem: 'OPDF0001', annotationType: 'highlight', annotationText: 'owner highlight', annotationPageLabel: '1', annotationSortIndex: '00001', tags: [] });
+	w.own.put('OANN0002', { itemType: 'annotation', parentItem: 'OPDF0001', annotationType: 'highlight', annotationText: 'member highlight', annotationPageLabel: '2', annotationSortIndex: '00002', tags: [] });
+	for (const k of ['OPAPER01', 'ONOTE001', 'OPDF0001', 'OANN0001']) by(k, U);
+	for (const k of ['OPAPER02', 'ONOTE002', 'OANN0002']) by(k, OTHER);
+	await call(w, server.postStart, { key: GROUP_READ_KEY });
+	const r = (await run(w)).people[0];
+	assert.deepEqual(r.created.map((c) => c.key), ['OPAPER01'], 'the first full look');
+	const kids = w.z.group.children(groupCopyOf(w, 'OPAPER01').key);
+	assert.ok(kids.some((k) => k.data.note.includes('Owner notes')));
+	assert.ok(!kids.some((k) => k.data.note.includes('Member notes')));
+	const hl = kids.find((k) => k.data.note.includes('Highlights and comments'));
+	assert.match(hl.data.note, /owner highlight/);
+	assert.doesNotMatch(hl.data.note, /member highlight/);
+	assert.equal(w.DB.raw.prepare("SELECT COUNT(*) AS n FROM zotero_items WHERE source_key = 'OPAPER02'").get().n, 0);
+	// Later changes: another member's new paper, new note and new highlight are ignored as well; the owner's still follow.
+	ownPaper(w, 'OPAPER03', []);
+	by('OPAPER03', OTHER);
+	w.own.put('ONOTE003', { itemType: 'note', parentItem: 'OPAPER01', note: '<p>More member notes.</p>', tags: [], collections: [], relations: {} });
+	by('ONOTE003', OTHER);
+	w.own.put('OANN0003', { itemType: 'annotation', parentItem: 'OPDF0001', annotationType: 'highlight', annotationText: 'another member highlight', annotationSortIndex: '00003', tags: [] });
+	by('OANN0003', OTHER);
+	w.own.edit('OPAPER01', { title: 'Group paper OPAPER01, revised' });
+	due(w);
+	const r2 = (await run(w)).people[0];
+	assert.deepEqual(r2.created, []);
+	assert.equal(r2.notesCreated, 0);
+	assert.equal(r2.updated.length, 1, 'the owner\'s edit');
+	assert.ok(!w.z.group.children(groupCopyOf(w, 'OPAPER01').key).some((k) => /Member notes|member highlight/i.test(k.data.note)));
+	assert.equal(w.DB.raw.prepare("SELECT COUNT(*) AS n FROM zotero_items WHERE source_key = 'OPAPER03'").get().n, 0);
+});
+
+// ---------- the fix-it note: asked to wait, edited, deleted, binned (review 14) ----------
+
+test('no key: out of request budget while leaving or removing a note is not recorded as a failure of the note', async () => {
+	for (let budget = 1; budget <= 8; budget++) {
+		const w = noKeyWorld([[OWN, { fileEditing: 'members' }]]);
+		canWrite(w);
+		await run(w, { budget });
+		assert.ok(!JSON.stringify(notesMeta(w)).includes('budget'), `budget ${budget}`);
+	}
+	const w = noKeyWorld([[OWN, { fileEditing: 'members' }]]);
+	canWrite(w);
+	await run(w);
+	w.own.meta.fileEditing = 'none';
+	for (let budget = 1; budget <= 8; budget++) {
+		rediscover(w);
+		await run(w, { budget });
+		assert.ok(!w.DB.raw.prepare("SELECT 1 FROM zotero_log WHERE kind = 'note-remove-failed'").get(), `budget ${budget}`);
+	}
+});
+
+test('no key: a note the owner edited is updated at its new version (412), and deleted at its new version once fixed', async () => {
+	const w = noKeyWorld([[OWN, { fileEditing: 'members' }]]);
+	canWrite(w);
+	await run(w);
+	const [note] = amyboMade(w.own);
+	w.own.edit(note.key, { note: '<p>the owner added their own words</p>' });
+	const edited = w.own.objects.get(note.key);
+	w.own.meta.members = [AMYBO_UID, 8000002];
+	rediscover(w);
+	w.z.writes.length = 0;
+	const r = await run(w);
+	assert.equal(r.discovered.refused[0].noteError, null);
+	assert.deepEqual(amyboMade(w.own).map((o) => o.key), [note.key], 'the same note, not a second');
+	assert.match(w.own.objects.get(note.key).data.note, /Members Settings/);
+	const posts = w.z.writes.filter((x) => x.method === 'POST');
+	assert.deepEqual(posts.map((x) => x.body[0].version), [note.version, edited.version], 'tried at the old version, then at the new one');
+	// Edited again, then the group is put right: the delete is refused once (412), then done at the new version.
+	w.own.edit(note.key, { note: '<p>edited again</p>' });
+	w.own.meta.fileEditing = 'none';
+	w.own.meta.members = [AMYBO_UID];
+	rediscover(w);
+	w.z.calls.length = 0;
+	await run(w);
+	assert.ok(!w.own.objects.has(note.key), 'gone');
+	assert.equal(w.z.calls.filter((c) => c.method === 'DELETE' && c.path === `/groups/${OWN}/items/${note.key}`).length, 2);
+	assert.deepEqual(notesMeta(w), {});
+});
+
+test('no key: a note deleted in the group is left again, whether the reasons changed (404 on the update) or not', async () => {
+	const w = noKeyWorld([[OWN, { fileEditing: 'members' }]]);
+	canWrite(w);
+	await run(w);
+	const [first] = amyboMade(w.own);
+	// Deleted, and the reasons change at the same time: the update finds nothing (404), so a new note is left.
+	w.own.remove(first.key);
+	w.own.meta.members = [AMYBO_UID, 8000002];
+	rediscover(w);
+	const r = await run(w);
+	assert.equal(r.discovered.refused[0].noteError, null);
+	const [second] = amyboMade(w.own);
+	assert.notEqual(second.key, first.key);
+	assert.match(second.data.note, /Members Settings/);
+	assert.equal(notesMeta(w)[OWN].key, second.key);
+	// Deleted with the reasons unchanged: put back at the next hourly look.
+	w.own.remove(second.key);
+	rediscover(w);
+	await run(w);
+	const [third] = amyboMade(w.own);
+	assert.ok(third && third.key !== second.key);
+	assert.equal(notesMeta(w)[OWN].key, third.key);
+	// Binned: the same.
+	w.own.edit(third.key, { deleted: true });
+	rediscover(w);
+	await run(w);
+	const live = amyboMade(w.own).filter((o) => !o.data.deleted);
+	assert.equal(live.length, 1);
+	assert.notEqual(live[0].key, third.key);
+	assert.equal(notesMeta(w)[OWN].key, live[0].key);
+	// Still there: left alone (a read, no write).
+	rediscover(w);
+	w.z.calls.length = 0;
+	await run(w);
+	assert.ok(!w.z.calls.some((c) => c.method !== 'GET' && c.path.startsWith(`/groups/${OWN}/`)));
+});
