@@ -369,7 +369,7 @@ function shorten(text: string, maxWords: number, maxChars: number): { text: stri
  * no file). Null when there are none. Highlighted text is kept short (QUOTE_WORDS_*, QUOTE_CHARS_*); comments and
  * page numbers are kept in full. `out.capped` says whether any text was cut short.
  */
-export function annotationsNote(annotations: Annotation[], who: string, out?: { capped: boolean }): string | null {
+export function annotationsNote(annotations: Annotation[], who: string | null, out?: { capped: boolean }): string | null {
 	let wordsLeft = QUOTE_WORDS_PAPER;
 	let charsLeft = QUOTE_CHARS_PAPER;
 	let capped = false;
@@ -398,7 +398,7 @@ export function annotationsNote(annotations: Annotation[], who: string, out?: { 
 	}
 	if (out) out.capped = capped;
 	if (!parts.length) return null;
-	return `<div data-schema-version="9"><h1>Highlights and comments</h1>${parts.join('')}<p><em>Copied automatically from ${esc(who)}'s Zotero by amybo.org. Edit them there: changes here are overwritten.</em></p></div>`;
+	return `<div data-schema-version="9"><h1>Highlights and comments</h1>${parts.join('')}<p><em>Copied automatically from ${who ? `${esc(who)}'s ` : ''}Zotero by amybo.org. Edit them there: changes here are overwritten.</em></p></div>`;
 }
 
 // ---------- keys at rest ----------

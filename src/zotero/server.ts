@@ -12,7 +12,7 @@ import { randomToken } from '../../eventsandeye/src/util';
 import { ZoteroClient, ZoteroHttpError, ZoteroPause } from './api';
 import { classifyKey, COLLECTION_NAME, isGroupSource, encryptKey, findGroupCopy, isKeyShape, type KeyInfo, keyHash, stopHash, wakeHash, ZoteroUserError, type ZoteroData, hashHex } from './core';
 import { getMeta, getPerson, indexLookup, indexSize, log, nowIso, parseJson, type PersonRow } from './db';
-import { findCollections, type GroupData, otherMembers, type ZoteroEnv } from './sync';
+import { amyboMembers, findCollections, type GroupData, otherMembers, type ZoteroEnv } from './sync';
 
 export type Ctx = EventContext<ZoteroEnv, string, Record<string, unknown>>;
 export interface ServerOptions {
@@ -102,6 +102,9 @@ async function inspect(key: string, o: ServerOptions, amyboGroupId: string, amyb
 		throw e;
 	}
 	if (!info || typeof info.userID !== 'number') throw new ZoteroUserError('Zotero did not say whose key this is. Please try again.');
+	// Members only: the key's owner must be in the AMYBO group (a public group, so any valid key can read who is in it).
+	const amybo = (await client.get<{ data?: GroupData }>(`/groups/${amyboGroupId}`, key)).data?.data ?? {};
+	if (!amyboMembers(amybo).has(info.userID)) throw new ZoteroUserError(`Only members of the AMYBO Zotero group can share papers this way, and this Zotero account is not one yet. Join the group at https://www.zotero.org/groups/${amyboGroupId}, then try again.`);
 	const access = classifyKey(info, amyboGroupId);
 	const collections = access.ok && access.kind === 'personal' ? await findCollections(client, info.userID, key) : [];
 	let group: GroupInfo | null = null;

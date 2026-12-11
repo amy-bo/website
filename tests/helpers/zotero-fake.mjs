@@ -26,7 +26,7 @@ export class Library {
 	edit(key, change) { const o = this.objects.get(key); return this.put(key, { ...o.data, ...change }); }
 	remove(key) { this.objects.delete(key); this.deleted.set(key, ++this.version); }
 	children(key) { return [...this.objects.values()].filter((o) => o.data.parentItem === key); }
-	out(o) { return { key: o.key, version: o.version, library: { type: this.type, id: this.id }, meta: { numChildren: this.children(o.key).length, ...(this.type === 'group' && o.createdBy ? { createdByUser: { id: o.createdBy, username: `user${o.createdBy}` } } : {}) }, data: { ...o.data, key: o.key, version: o.version } }; }
+	out(o) { return { key: o.key, version: o.version, library: { type: this.type, id: this.id }, meta: { numChildren: this.children(o.key).length, ...(this.type === 'group' && o.createdBy ? { createdByUser: { id: o.createdBy, username: `user${o.createdBy}`, ...(this.names?.[o.createdBy] ? { name: this.names[o.createdBy] } : {}) } } : {}) }, data: { ...o.data, key: o.key, version: o.version } }; }
 	newKey() { let k; do { k = Array.from({ length: 8 }, () => '23456789ABCDEFGHIJKLMNPQRSTUVWXYZ'[Math.floor(Math.random() * 32)]).join(''); } while (this.objects.has(k)); return k; }
 }
 
@@ -88,9 +88,11 @@ export class FakeZotero {
 		const lib = this.lib(path);
 		if (!lib) return new Response('Not found', { status: 404 });
 		// A group with a member list (the no-key shares): a key that reads "all groups" reads only the ones its user is in.
-		if (lib.meta?.members && !who.access?.groups?.[lib.id] && lib.meta.owner !== who.userID && !lib.meta.members.includes(who.userID)) return new Response('Forbidden', { status: 403 });
+		if (lib.meta?.members && !String(lib.meta.type ?? '').startsWith('Public') && !who.access?.groups?.[lib.id] && lib.meta.owner !== who.userID && !lib.meta.members.includes(who.userID)) return new Response('Forbidden', { status: 403 });
 		const allowed = lib.type === 'user' ? who.userID === lib.id && who.access?.user?.library : who.access?.groups?.[lib.id]?.library || who.access?.groups?.all?.library;
-		if (!allowed) return new Response('Forbidden', { status: 403 });
+		// A public group's details are readable by any valid key.
+		const publicGroup = method === 'GET' && lib.type === 'group' && String(lib.meta?.type ?? '').startsWith('Public') && path === lib.prefix;
+		if (!allowed && !publicGroup) return new Response('Forbidden', { status: 403 });
 		const rest = path.slice(lib.prefix.length);
 
 		if (method !== 'GET') {

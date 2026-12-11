@@ -72,7 +72,7 @@ export interface ZoteroEnv extends EventsEnv {
 	PAID_PLAN?: string;
 }
 
-type ZObj = { key: string; version: number; data: ZoteroData; meta?: { numChildren?: number; createdByUser?: { id?: number } } };
+type ZObj = { key: string; version: number; data: ZoteroData; meta?: { numChildren?: number; createdByUser?: { id?: number; username?: string; name?: string } } };
 type Title = { key: string; title: string; groupKey?: string | null; how?: string };
 export interface PersonReport {
 	userId: number;
@@ -113,6 +113,7 @@ class GroupKeyError extends Error {}
 /** A no-key group the AMYBO account can no longer read: removed from it, or the group was deleted. */
 class LeftError extends Error {}
 /** No-key rows the hourly look leaves alone, whatever the group's settings (see migration 0022). */
+const NOT_MEMBER = 'the owner is not a member of the AMYBO group';
 const STICKY = new Set(['stopped', 'blocked', 'covered', 'revoked']);
 /** How often the AMYBO account's groups are listed. */
 export const DISCOVER_MS = 60 * 60_000;
@@ -122,6 +123,8 @@ export interface Discovery {
 	added: number[];
 	/** noteError: null if the note telling the owner how to fix it is in their group, else why it is not. */
 	refused: { id: number; name: string; why: string; noteError?: string | null }[];
+	/** Groups whose owner is not in the AMYBO group: not synced, nothing left in them; the admin told once each. */
+	outsiders: { id: number; name: string; owner: number | null }[];
 	left: number[];
 }
 /** What /groups/<id> and /users/<id>/groups say about a group (the parts the sync looks at). */
@@ -130,6 +133,10 @@ export interface GroupData { name?: string; owner?: number; type?: string; libra
 export function otherMembers(d: GroupData, amyboUid?: number): number[] {
 	const ok = new Set([d.owner, amyboUid].filter((x): x is number => typeof x === 'number' && x > 0));
 	return [...new Set([...(d.members ?? []), ...(d.admins ?? [])].filter((x) => typeof x === 'number' && !ok.has(x)))];
+}
+/** Everyone in the AMYBO group: its owner, admins and members. */
+export function amyboMembers(d: GroupData): Set<number> {
+	return new Set([d.owner, ...(d.admins ?? []), ...(d.members ?? [])].filter((x): x is number => typeof x === 'number' && x > 0));
 }
 /** What is wrong with a no-key group, as groupGate finds it. */
 export type GateProblem = 'public' | 'files' | 'members';
@@ -518,7 +525,7 @@ class Run {
 	 */
 	async discover(): Promise<Discovery> {
 		const gk = this.env.ZOTERO_GROUP_KEY!;
-		const out: Discovery = { groups: 0, syncing: [], added: [], refused: [], left: [] };
+		const out: Discovery = { groups: 0, syncing: [], added: [], refused: [], outsiders: [], left: [] };
 		// Asked each time (one request an hour), not kept: the key may be replaced by one of another account. Only the
 		// account named in ZOTERO_AMYBO_ACCOUNT may look: any other account's groups are none of the sync's business.
 		const k = (await this.group(() => this.client.get<{ userID?: number; username?: string }>('/keys/current', gk))).data;
@@ -543,6 +550,8 @@ class Run {
 		this.amyboUid = uid;
 		type G = { id: number; data: GroupData };
 		const list = (await this.group(() => this.client.getAll<G>(`/users/${uid}/groups?format=json`, gk)))?.items ?? [];
+		const members = amyboMembers(list.find((g) => String(g.id) === this.G)?.data ?? {});
+		if (!members.size) throw new Error('the AMYBO group is not in the AMYBO account\'s groups, so its members are not known');
 		const keyed = new Set(((await this.db.prepare("SELECT source FROM zotero_people WHERE source IS NOT NULL AND COALESCE(via, 'key') <> 'amybo' AND status IN ('active', 'no-collection') AND key_enc IS NOT NULL").all<{ source: string }>()).results ?? []).map((r) => r.source));
 		const reported = parseJson<Record<string, string>>(await getMeta(this.db, 'nokey_reported'), {});
 		const seen = new Set<number>();
@@ -566,6 +575,13 @@ class Run {
 			// Stopped (by the owner), blocked (by the admin) or covered (by the owner's key): never started again here.
 			if (before && STICKY.has(before.status)) {
 				await this.removeNote(g.id);
+				continue;
+			}
+			// Members only: the owner must be in the AMYBO group. Nothing is synced and nothing is left in their group.
+			if (!members.has(g.data.owner ?? 0)) {
+				if (before && before.status !== 'refused') await this.db.prepare("UPDATE zotero_people SET status = 'refused', stop_reason = ?, updated_at = ? WHERE user_id = ?").bind(NOT_MEMBER, now, -g.id).run();
+				if (reported[g.id] !== NOT_MEMBER) out.outsiders.push({ id: g.id, name, owner: g.data.owner ?? null });
+				reported[g.id] = NOT_MEMBER;
 				continue;
 			}
 			if (why) {
@@ -609,6 +625,9 @@ class Run {
 		}
 		await setMeta(this.db, 'nokey_reported', JSON.stringify(reported));
 		await setMeta(this.db, 'discovered_at', String(this.now()));
+		if (out.outsiders.length) {
+			await notifyAdmin(this.env, 'Zotero sync: groups from people outside the AMYBO group', out.outsiders.map((g) => `Not synced: "${g.name}" (group ${g.id}, owner ${g.owner ?? '?'}). Its owner is not a member of the AMYBO Zotero group, and only members' papers are synced. Nothing was left in their group. It is picked up within the hour of the owner joining the AMYBO group.`));
+		}
 		if (out.added.length || out.refused.length) {
 			const named = (id: number) => `"${String(list.find((g) => g.id === id)?.data.name ?? id)}" (group ${id}, owner ${list.find((g) => g.id === id)?.data.owner ?? '?'})`;
 			await notifyAdmin(this.env, `Zotero sync: groups shared with the AMYBO account`, [
@@ -1227,8 +1246,20 @@ class Run {
 		// Highlights and comments, as one note.
 		let annotNote = row?.annot_note ?? null;
 		const who = p.display_name || p.username || 'a member';
+		// A no-key group's row is named after the group, so the note names the group's owner instead: the name they gave
+		// Zotero, else their user name, as the paper itself says (and remembered); none known, no name.
+		let from: string | null = p.display_name || p.username || null;
+		if (p.via === 'amybo') {
+			const by = src.meta?.createdByUser;
+			const seen = by && by.id === p.owner_id ? by.name?.trim() || by.username?.trim() || null : null;
+			if (seen && seen !== p.owner_name) {
+				await updatePerson(this.db, p.user_id, { owner_name: seen });
+				p.owner_name = seen;
+			}
+			from = seen || p.owner_name || null;
+		}
 		const cut = { capped: false };
-		const html = annotationsNote(annotations, who, cut);
+		const html = annotationsNote(annotations, from, cut);
 		let wroteNote = false;
 		if (html) {
 			const payload: ZoteroData = { itemType: 'note', parentItem: groupKey, note: html, tags: [], collections: [], relations: {} };

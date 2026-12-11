@@ -23,6 +23,9 @@ const USER_KEY = 'Ruser0readonly0key000001', WRITE_KEY = 'Wuser0write0key0000000
 const SECRET = ['unit', 'test', 'only'].join('-').repeat(4);
 const READ_ONLY = { user: { library: true, notes: true, files: false, write: false } };
 
+// The AMYBO Zotero group: public, with the people who may share papers in it (members only).
+const AMYBO_GROUP = (extra = []) => ({ name: 'AMYBO', type: 'PublicOpen', libraryReading: 'all', owner: 1, admins: [], members: [U, 8000001, ...extra] });
+
 function world() {
 	const z = new FakeZotero({
 		keys: {
@@ -34,6 +37,7 @@ function world() {
 		group: new Library('group', G, FX.group, FX.groupVersion),
 		collections: [FX.collection],
 	});
+	z.group.meta = AMYBO_GROUP();
 	const DB = d1();
 	for (const f of readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort()) DB.raw.exec(readFileSync(new URL(f, MIGRATIONS), 'utf8'));
 	const env = { DB, DEV_MODE: 'true', TOKEN_SECRET: 'unit-'.repeat(8), NOTIFY_EMAIL: 'hello@amybo.org', SITE_URL: 'https://amybo.org', ZOTERO_GROUP_ID: String(G), ZOTERO_GROUP_KEY: GROUP_KEY, ZOTERO_KEY_SECRET: SECRET, ZOTERO_DISCOVER: 'false' };
@@ -1284,6 +1288,7 @@ function groupWorld(meta = {}) {
 	z.addCollection(own, 'OZZTEST1', 'zz sync test');
 	z.addCollection(z.group, 'GFERM001', 'Fermentation');
 	z.addCollection(z.group, 'GYEAST01', 'Yeast', 'GFERM001');
+	z.group.meta = AMYBO_GROUP();
 	const w0 = world();
 	return { ...w0, z, own };
 }
@@ -2119,4 +2124,111 @@ test('no key: a note deleted in the group is left again, whether the reasons cha
 	w.z.calls.length = 0;
 	await run(w);
 	assert.ok(!w.z.calls.some((c) => c.method !== 'GET' && c.path.startsWith(`/groups/${OWN}/`)));
+});
+
+// ---------- members only, and who a no-key highlights note names (11 Dec 2026) ----------
+
+test('members only: a key from someone outside the AMYBO group is refused at Check and Start, with the way to join', async () => {
+	const w = world();
+	w.z.group.meta = AMYBO_GROUP();
+	w.z.group.meta.members = [];
+	for (const fn of [server.postCheck, server.postStart]) {
+		const r = await call(w, fn, { key: USER_KEY });
+		assert.equal(r.status, 400);
+		assert.match(r.body.error, /Only members of the AMYBO Zotero group/);
+		assert.match(r.body.error, /https:\/\/www\.zotero\.org\/groups\/6719845/);
+	}
+	assert.equal(person(w), undefined, 'nothing stored');
+	// An admin or the owner of the AMYBO group counts as a member too.
+	w.z.group.meta.admins = [U];
+	assert.equal((await call(w, server.postCheck, { key: USER_KEY })).body.ok, true);
+	w.z.group.meta.admins = [];
+	w.z.group.meta.owner = U;
+	assert.equal((await call(w, server.postCheck, { key: USER_KEY })).body.ok, true);
+});
+
+test('members only: a no-key group whose owner is not in the AMYBO group is not synced, leaves no note, and the admin hears once', async () => {
+	const OUTSIDER = 8000077;
+	const w = noKeyWorld([[7000041, { owner: OUTSIDER }], [7000042, {}]]);
+	w.z.libraries.find((l) => l.id === 7000041).put('XPAPER01', { itemType: 'journalArticle', title: 'Outsider paper', tags: [], collections: [], relations: {} });
+	const r = await run(w);
+	assert.deepEqual(r.discovered.outsiders.map((g) => g.id), [7000041]);
+	assert.deepEqual(r.discovered.syncing, [7000042]);
+	assert.equal(personRow(w, -7000041), undefined, 'no row, nothing synced');
+	assert.ok(!w.z.calls.some((c) => c.path.startsWith('/groups/7000041/items')), 'nothing read from it');
+	assert.ok(!w.z.calls.some((c) => c.method !== 'GET' && c.path.startsWith('/groups/7000041')), 'nothing written in it, no note');
+	const mail = () => outbox(w).filter((m) => /outside the AMYBO group/.test(m.subject));
+	assert.equal(mail().length, 1);
+	assert.match(mail()[0].text_body, /group 7000041, owner 8000077.*not a member of the AMYBO Zotero group/);
+	rediscover(w);
+	await run(w);
+	rediscover(w);
+	await run(w);
+	assert.equal(mail().length, 1, 'told once, not every hour');
+	// The owner joins the AMYBO group: picked up at the next look.
+	w.z.group.meta.members.push(OUTSIDER);
+	rediscover(w);
+	const r2 = await run(w);
+	assert.deepEqual(r2.discovered.added, [7000041]);
+	assert.equal(personRow(w, -7000041).status, 'active');
+	// Leaves it again: stops being synced, and the admin is told once more.
+	w.z.group.meta.members = w.z.group.meta.members.filter((m) => m !== OUTSIDER);
+	rediscover(w);
+	await run(w);
+	assert.equal(personRow(w, -7000041).status, 'refused');
+	assert.equal(mail().length, 2);
+});
+
+/** A no-key group with one paper and one highlight, made by its owner; the note the sync writes for it. */
+async function noKeyHighlights(w, gid = OWN) {
+	const lib = gid === OWN ? w.own : w.z.libraries.find((l) => l.id === gid);
+	lib.put('OPAPER01', { itemType: 'journalArticle', title: 'Paper', creators: [], tags: [], collections: [], relations: {} }).createdBy = OWNER;
+	lib.put('OPDF0001', { itemType: 'attachment', parentItem: 'OPAPER01', linkMode: 'imported_file', title: 'PDF', contentType: 'application/pdf', filename: 'p.pdf', tags: [], relations: {} }).createdBy = OWNER;
+	lib.put('OANN0001', { itemType: 'annotation', parentItem: 'OPDF0001', annotationType: 'highlight', annotationText: 'a highlight', annotationSortIndex: '00001', tags: [] }).createdBy = OWNER;
+	await run(w);
+	return w.z.group.children(groupCopyOf(w, 'OPAPER01').key).find((k) => /Highlights and comments/.test(k.data.note)).data.note;
+}
+
+test('no key: the highlights note names the owner (their name, else user name), never the group; none known, no name', async () => {
+	// The owner's name, as they gave it to Zotero.
+	const a = noKeyWorld([[OWN, { name: 'Closed group of Jane' }]]);
+	a.own.names = { [OWNER]: 'Jane Example' };
+	const na = await noKeyHighlights(a);
+	assert.match(na, /Copied automatically from Jane Example's Zotero by amybo\.org/);
+	assert.doesNotMatch(na, /Closed group of Jane/);
+	assert.equal(personRow(a, -OWN).owner_name, 'Jane Example');
+	// No name: their user name.
+	const b = noKeyWorld([[OWN, { name: 'Closed group of Jane' }]]);
+	const nb = await noKeyHighlights(b);
+	assert.match(nb, /Copied automatically from user8000001's Zotero by amybo\.org/);
+	assert.equal(personRow(b, -OWN).owner_name, 'user8000001');
+	// Neither: no name at all (and never the group's).
+	const c = noKeyWorld([[OWN, { name: 'Closed group of Jane' }]]);
+	c.own.put('OPAPER01', { itemType: 'journalArticle', title: 'Paper', creators: [], tags: [], collections: [], relations: {} });
+	c.own.put('OPDF0001', { itemType: 'attachment', parentItem: 'OPAPER01', linkMode: 'imported_file', title: 'PDF', contentType: 'application/pdf', filename: 'p.pdf', tags: [], relations: {} });
+	c.own.put('OANN0001', { itemType: 'annotation', parentItem: 'OPDF0001', annotationType: 'highlight', annotationText: 'a highlight', annotationSortIndex: '00001', tags: [] });
+	await run(c);
+	const nc = c.z.group.children(groupCopyOf(c, 'OPAPER01').key).find((k) => /Highlights and comments/.test(k.data.note)).data.note;
+	assert.match(nc, /Copied automatically from Zotero by amybo\.org/);
+	assert.doesNotMatch(nc, /Closed group of Jane|'s Zotero/);
+	// Seen once, remembered: a later paper that does not carry the name still gets it.
+	c.DB.raw.prepare('UPDATE zotero_people SET owner_name = ? WHERE user_id = ?').run('remembered', -OWN);
+	c.own.put('OPAPER02', { itemType: 'journalArticle', title: 'Paper 2', creators: [], tags: [], collections: [], relations: {} });
+	c.own.put('OPDF0002', { itemType: 'attachment', parentItem: 'OPAPER02', linkMode: 'imported_file', title: 'PDF', contentType: 'application/pdf', filename: 'q.pdf', tags: [], relations: {} });
+	c.own.put('OANN0002', { itemType: 'annotation', parentItem: 'OPDF0002', annotationType: 'highlight', annotationText: 'second', annotationSortIndex: '00001', tags: [] });
+	due(c);
+	await run(c);
+	const n2 = c.z.group.children(groupCopyOf(c, 'OPAPER02').key).find((k) => /Highlights and comments/.test(k.data.note)).data.note;
+	assert.match(n2, /from remembered's Zotero/);
+});
+
+test('key sign-ups keep naming the person in the highlights note', async () => {
+	const w = groupWorld();
+	w.own.put('OPAPER01', { itemType: 'journalArticle', title: 'Paper', creators: [], tags: [], collections: [], relations: {} }).createdBy = U;
+	w.own.put('OPDF0001', { itemType: 'attachment', parentItem: 'OPAPER01', linkMode: 'imported_file', title: 'PDF', contentType: 'application/pdf', filename: 'p.pdf', tags: [], relations: {} }).createdBy = U;
+	w.own.put('OANN0001', { itemType: 'annotation', parentItem: 'OPDF0001', annotationType: 'highlight', annotationText: 'a highlight', annotationSortIndex: '00001', tags: [] }).createdBy = U;
+	await call(w, server.postStart, { key: GROUP_READ_KEY });
+	await run(w);
+	const n = w.z.group.children(groupCopyOf(w, 'OPAPER01').key).find((k) => /Highlights and comments/.test(k.data.note)).data.note;
+	assert.match(n, /from Example Member's Zotero/);
 });

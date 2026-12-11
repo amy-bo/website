@@ -1,4 +1,4 @@
-// Zotero sync: the D1 tables (eventsandeye/migrations/0018_zotero_sync.sql, 0019_zotero_adaptive.sql, 0021_zotero_folders.sql, 0022_zotero_source.sql, 0023_zotero_highlights_once.sql).
+// Zotero sync: the D1 tables (eventsandeye/migrations/0018_zotero_sync.sql, 0019_zotero_adaptive.sql, 0021_zotero_folders.sql, 0022_zotero_source.sql, 0023_zotero_highlights_once.sql, 0024_zotero_owner_name.sql).
 import type { D1Database } from '@cloudflare/workers-types';
 import { type GroupEntry, type GroupLookup, groupEntry, type ZoteroData } from './core';
 
@@ -34,6 +34,8 @@ export interface PersonRow {
 	/** Migration 0022: 'amybo' for a group shared with the AMYBO account (no key; user_id is -<group id>); else a key. */
 	via?: string | null;
 	owner_id?: number | null;
+	/** Migration 0024: a no-key group's owner as Zotero names them (name, else user name), for the highlights note. */
+	owner_name?: string | null;
 }
 export interface ItemRow {
 	user_id: number;
