@@ -2,6 +2,10 @@
 
 Done work on amybo.org, newest first. Open work is in [TODO.md](TODO.md).
 
+## 2026-12-11
+
+- [x] **Training photos in the repository** — The side and top views of the part-assembled AEP 0.1 from the November 2025 training write-up, which were only on GitHub's image host, are now in `src/assets/photos/` (with their camera and GPS data removed) and shown on the AEP page under "What we learned from the first runs".
+
 ## 2026-11-25
 
 - [x] **Glasgow lecture: a backup results screen** — [amybo.org/glasgow/results](https://amybo.org/glasgow/results) (and amy.bo/glasgow/results) shows the current question's live results, legible from the back of a room: bars with the counts on coloured swatches for choices, dots on an axis with the median for numbers, a word cloud for text. A closed Presenter panel takes the token (kept in that browser only) and then lists the questions to switch between, with Stop voting and Clear this poll behind a confirm. A static page using the existing API only: no server change.

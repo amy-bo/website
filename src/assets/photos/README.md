@@ -13,3 +13,5 @@ Photographs copied from the [amy-bo/electroPioreactor](https://github.com/amy-bo
 | anode-platinised-titanium.jpg | AsepticElectroPioreactor/CARMA_PumpPriming/Results/Anode discolouration/Platinum plated Titanium Anode IMG_9374.jpeg |
 | anode-swabbed.jpg | AsepticElectroPioreactor/CARMA_PumpPriming/Results/Anode discolouration/Swabbed Discoloured Anode IMG_9375.jpeg |
 | imager-app-options.png | AEP-Plugin/docs/imager-app-options.png (a screenshot of Raspberry Pi Imager, not a photo) |
+| aep01-training-side.jpg | AsepticElectroPioreactor/CARMA_PumpPriming/Results/AEP0.1 Training/README.md ("Side on view", PXL_20251119_180459396, hosted on GitHub's image host; Pixel 9, 19 Nov 2025; camera and location data removed) |
+| aep01-training-top.jpg | The same README ("Top down view", PXL_20251119_234414463; camera and location data removed) |
