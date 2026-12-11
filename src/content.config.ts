@@ -1,4 +1,5 @@
-import { defineCollection, z } from 'astro:content';
+import { defineCollection } from 'astro:content';
+import { z } from 'astro/zod';
 import { glob } from 'astro/loaders';
 import { docsLoader } from '@astrojs/starlight/loaders';
 import { docsSchema } from '@astrojs/starlight/schema';
@@ -31,7 +32,7 @@ export const collections = {
 				event: z.string(),
 				title: z.string(),
 				speaker: z.string(),
-				speakerUrl: z.string().url().optional(),
+				speakerUrl: z.url().optional(),
 				affiliation: z.string().optional(),
 				headshot: image().optional(),
 				headshotAlt: z.string().optional(),

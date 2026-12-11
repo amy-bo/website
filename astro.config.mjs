@@ -9,6 +9,8 @@ import sitemap from '@astrojs/sitemap';
 export default defineConfig({
 	site: 'https://amybo.org',
 	trailingSlash: 'ignore',
+	// Starlight 0.43 moved to Astro's default "attribute" strategy; "where" keeps the overrides' scoped styles at the specificity they were written for.
+	scopedStyleStrategy: 'where',
 	// Markdown images (the old Hugo pages) get a srcset for phone-sized screens instead of one full-size file.
 	image: { layout: 'constrained' },
 	integrations: [
@@ -49,7 +51,7 @@ export default defineConfig({
 					collapsed: true,
 					items: [
 						{ label: 'About', slug: 'about' },
-						{ label: 'Sustainable protein', collapsed: true, autogenerate: { directory: 'sustainable-protein' } },
+						{ label: 'Sustainable protein', collapsed: true, items: [{ autogenerate: { directory: 'sustainable-protein', collapsed: true } }] },
 						{ label: 'Contact', slug: 'contact' },
 					],
 				},
@@ -58,27 +60,27 @@ export default defineConfig({
 					collapsed: true,
 					items: [
 						{ label: 'All projects', slug: 'projects' },
-						{ label: 'electroPioreactor', collapsed: true, autogenerate: { directory: 'projects/electropioreactor' } },
+						{ label: 'electroPioreactor', collapsed: true, items: [{ autogenerate: { directory: 'projects/electropioreactor', collapsed: true } }] },
 						{ label: 'CARMA Hub project', slug: 'projects/carma-hub' },
 						{ label: 'Growth medium', slug: 'projects/media' },
 						{ label: 'Methods', slug: 'projects/methods' },
 						{ label: 'Literature', slug: 'projects/literature' },
-						{ label: 'PioFlo', collapsed: true, autogenerate: { directory: 'projects/pioflo' } },
-						{ label: 'Other hardware', collapsed: true, autogenerate: { directory: 'projects/other-hardware' } },
+						{ label: 'PioFlo', collapsed: true, items: [{ autogenerate: { directory: 'projects/pioflo', collapsed: true } }] },
+						{ label: 'Other hardware', collapsed: true, items: [{ autogenerate: { directory: 'projects/other-hardware', collapsed: true } }] },
 						{
 							label: 'Past projects',
 							collapsed: true,
 							items: [
 								{ label: 'Overview', slug: 'projects/past' },
-								{ label: 'Equipment (2023)', autogenerate: { directory: 'projects/past/equipment' } },
-								{ label: 'First experiments (2023 to 2024)', autogenerate: { directory: 'projects/past/experiments' } },
+								{ label: 'Equipment (2023)', items: [{ autogenerate: { directory: 'projects/past/equipment' } }] },
+								{ label: 'First experiments (2023 to 2024)', items: [{ autogenerate: { directory: 'projects/past/experiments' } }] },
 								{ label: 'electroPioreactor (2024 notes)', slug: 'projects/past/electropioreactor-2024' },
 								{ label: 'electroPioreactor v0.02 (2024)', slug: 'projects/past/electropioreactor-v0-02' },
 							],
 						},
 					],
 				},
-				{ label: 'Events', collapsed: true, autogenerate: { directory: 'events' } },
+				{ label: 'Events', collapsed: true, items: [{ autogenerate: { directory: 'events', collapsed: true } }] },
 				{
 					label: 'Collaborate',
 					collapsed: true,
@@ -86,7 +88,7 @@ export default defineConfig({
 						{ label: 'Get involved', slug: 'collaborate/volunteer' },
 						{ label: 'Fund us', slug: 'collaborate/fund_us' },
 						{ label: 'Pioreactor', slug: 'collaborate/pioreactor' },
-						{ label: 'Safety and legal', collapsed: true, autogenerate: { directory: 'collaborate/safety-and-legal' } },
+						{ label: 'Safety and legal', collapsed: true, items: [{ autogenerate: { directory: 'collaborate/safety-and-legal', collapsed: true } }] },
 						{ label: 'Contribute to this site', slug: 'collaborate/contribute' },
 						{ label: 'Our name and logo', slug: 'collaborate/brand' },
 					],
