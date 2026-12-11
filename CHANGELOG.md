@@ -2,6 +2,10 @@
 
 Done work on amybo.org, newest first. Open work is in [TODO.md](TODO.md).
 
+## 2026-12-11
+
+- [x] **Fixes from a real-browser check** — From a check of the live site in Chromium at 390, 1024 and 1440 px, light and dark: the header dropdowns no longer close when clicked after hovering open (a click from the mouse now keeps them open; keyboard and touch still toggle; clicking elsewhere closes them); the dropdowns widen to fit "Mixed-culture electroPioreactor"; the "Watch on YouTube" link over the video thumbnail sits on a dark pill and is 24 px tall (it failed WCAG 2.5.8 target size, and was faint on the light thumbnail); footer links use the accent colour in dark mode instead of the browser's default blue; and a booking form whose registration has closed shows only the closed message instead of a disabled form that looked usable (Events&I).
+
 ## 2026-12-10
 
 - [x] **Zotero sync: the no-key way (not deployed)** — Recommended first on the page: a private group with File Editing "No one" and the AMYBO Zotero account invited; no key pasted. The cron lists the account's groups at most hourly and syncs each one that passes `groupGate` (Private, members-only reading, `fileEditing` none), as a whole-group source; refused groups are emailed to the admin once; a group the account leaves drops out, copies kept; a group also shared with a key is synced once, by the key. Migration `0022` gains `via` and `owner_id`. 5 new tests (174/174).

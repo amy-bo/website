@@ -77,6 +77,10 @@ form.addEventListener('change', syncTour);
 function closed() {
 	avail.textContent = 'Registration for this event has closed.';
 	form.querySelectorAll('input,textarea,button').forEach((el) => ((el as HTMLInputElement).disabled = true));
+	// Nothing left to fill in: show only the closed message, not a form that looks usable.
+	// (The result line stays, for someone whose registration the deadline just overtook.)
+	const result = document.getElementById('rsvp-result');
+	for (const el of form.children) if (!el.contains(avail) && !(result && el.contains(result))) (el as HTMLElement).hidden = true;
 }
 syncTour();
 

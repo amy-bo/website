@@ -62,21 +62,21 @@ const shouldRenderSearch =
                             @pointerleave={`if ($event.pointerType === 'mouse') open${idx} = false`}
                             @keydown.escape={`if (open${idx}) { open${idx} = false; $refs.btn${idx}.focus() }`}
                             @focusout={`if (!$el.contains($event.relatedTarget)) open${idx} = false`}
+                            @click.outside={`open${idx} = false`}
                         >
                             <button
                                 type="button"
                                 class="site_link"
                                 x-ref={`btn${idx}`}
-                                @click={`open${idx} = !open${idx}`}
+                                @click={`open${idx} = $event.pointerType === 'mouse' ? true : !open${idx}`}
                                 aria-expanded="false"
                                 {...{ ':aria-expanded': `open${idx}.toString()` }}
                             >
                                 {link.text}
                             </button>
                             <div
-                                class="dropdown-menu absolute left-0 mt-2 w-48 border rounded shadow-lg z-50"
+                                class="dropdown-menu absolute left-0 mt-2 min-w-48 w-max max-w-xs border rounded shadow-lg z-50"
                                 x-show={`open${idx}`}
-                                @click.away={`open${idx} = false`}
                                 x-transition
                                 style="display: none;"
                             >
