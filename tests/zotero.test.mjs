@@ -2155,11 +2155,13 @@ test('members only: a no-key group whose owner is not in the AMYBO group is not 
 	assert.deepEqual(r.discovered.outsiders.map((g) => g.id), [7000041]);
 	assert.deepEqual(r.discovered.syncing, [7000042]);
 	assert.equal(personRow(w, -7000041), undefined, 'no row, nothing synced');
-	assert.ok(!w.z.calls.some((c) => c.path.startsWith('/groups/7000041/items')), 'nothing read from it');
+	// The only read in it: one look at its items, for the owner's user name in the email.
+	assert.deepEqual(w.z.calls.filter((c) => c.path.startsWith('/groups/7000041/items')).map((c) => c.path.split('?')[0]), ['/groups/7000041/items']);
 	assert.ok(!w.z.calls.some((c) => c.method !== 'GET' && c.path.startsWith('/groups/7000041')), 'nothing written in it, no note');
-	const mail = () => outbox(w).filter((m) => /outside the AMYBO group/.test(m.subject));
+	const mail = () => outbox(w).filter((m) => /not syncing .* \(owner not in the AMYBO group\)/.test(m.subject));
 	assert.equal(mail().length, 1);
-	assert.match(mail()[0].text_body, /group 7000041, owner 8000077.*not a member of the AMYBO Zotero group/);
+	assert.match(mail()[0].text_body, /group 7000041/);
+	assert.match(mail()[0].text_body, /not a member of the AMYBO Zotero group/);
 	rediscover(w);
 	await run(w);
 	rediscover(w);
@@ -2177,6 +2179,70 @@ test('members only: a no-key group whose owner is not in the AMYBO group is not 
 	await run(w);
 	assert.equal(personRow(w, -7000041).status, 'refused');
 	assert.equal(mail().length, 2);
+});
+
+const outsiderMail = (w) => outbox(w).filter((m) => /not syncing .* \(owner not in the AMYBO group\)/.test(m.subject));
+
+const addOutsider = (w, id, owner, name, items = 1) => {
+	const lib = Object.assign(new Library('group', id, [], 10), { collections: new Map(), meta: { name, owner, type: 'Private', libraryReading: 'members', libraryEditing: 'members', fileEditing: 'none', members: [AMYBO_UID] } });
+	w.z.libraries.push(lib);
+	for (let i = 0; i < items; i++) lib.put(`XPAPER0${i}`, { itemType: 'journalArticle', title: 'Outsider paper', tags: [], collections: [], relations: {} }).createdBy = owner;
+	return lib;
+};
+
+test('outsider group: found within one 5-minute tick of the invitation, not the hour; one email with owner, links and a note to forward', async () => {
+	const OUTSIDER = 8000077;
+	const w = noKeyWorld([[7000042, {}]]);
+	const t0 = Date.now();
+	await run(w, { now: () => t0 });
+	assert.equal(outsiderMail(w).length, 0);
+	addOutsider(w, 7000041, OUTSIDER, 'Papers of a friend');
+	// Five minutes later: the hourly look is far off, yet the new group is seen.
+	const r = await run(w, { now: () => t0 + 5 * 60_000 });
+	assert.deepEqual(r.discovered.outsiders.map((g) => g.id), [7000041]);
+	const [m] = outsiderMail(w);
+	assert.equal(outsiderMail(w).length, 1);
+	assert.equal(m.subject, 'Zotero sync: not syncing Papers of a friend (owner not in the AMYBO group)');
+	assert.match(m.text_body, /Papers of a friend" \(group 7000041\), https:\/\/www\.zotero\.org\/groups\/7000041/);
+	assert.match(m.text_body, /Zotero user name user8000077, https:\/\/www\.zotero\.org\/user8000077/);
+	assert.match(m.text_body, /Ready to forward:\n\nThank you/);
+	assert.match(m.text_body, /AMYBO Zotero group[\s\S]*https:\/\/www\.zotero\.org\/groups\/6719845[\s\S]*within the hour[\s\S]*Nothing needs redoing/);
+	// The next ticks: no second email, and a quiet tick costs one request (the group list).
+	w.z.calls.length = 0;
+	await run(w, { now: () => t0 + 10 * 60_000 });
+	assert.equal(outsiderMail(w).length, 1);
+	const paths = w.z.calls.map((c) => c.path.split('?')[0]);
+	assert.equal(paths.filter((p) => p === `/users/${AMYBO_UID}/groups`).length, 1, 'the group list, once');
+	assert.ok(!paths.includes('/keys/current') && !paths.includes('/groups/7000041/items'), 'no full look, no second read of the outsider');
+});
+
+test('outsider group: an empty group is found at once too; no user name is known, so the user number is given', async () => {
+	const w = noKeyWorld([[7000042, {}]]);
+	const t0 = Date.now();
+	await run(w, { now: () => t0 });
+	addOutsider(w, 7000041, 8000077, 'Nothing here yet', 0);
+	await run(w, { now: () => t0 + 5 * 60_000 });
+	const [m] = outsiderMail(w);
+	assert.equal(outsiderMail(w).length, 1);
+	assert.match(m.text_body, /user name is not known[^.]*user number is 8000077/);
+	assert.doesNotMatch(m.text_body, /zotero\.org\/user8000077/);
+	assert.match(m.text_body, /https:\/\/www\.zotero\.org\/groups\/6719845/);
+});
+
+test('outsider group: the user name comes from what the owner made, never from another member; running out of requests repeats the look, no email lost', async () => {
+	const w = noKeyWorld([[7000042, {}]]);
+	const t0 = Date.now();
+	await run(w, { now: () => t0 });
+	const lib = addOutsider(w, 7000041, 8000077, 'Mixed', 0);
+	lib.put('XPAPER00', { itemType: 'journalArticle', title: 'By someone else', tags: [], collections: [], relations: {} }).createdBy = 8000099;
+	// Too few requests to finish the look: nothing recorded, no email.
+	await run(w, { now: () => t0 + 5 * 60_000, budget: 3 });
+	assert.equal(outsiderMail(w).length, 0);
+	await run(w, { now: () => t0 + 10 * 60_000 });
+	const [m] = outsiderMail(w);
+	assert.equal(outsiderMail(w).length, 1);
+	assert.match(m.text_body, /user name is not known/);
+	assert.doesNotMatch(m.text_body, /user8000099/);
 });
 
 /** A no-key group with one paper and one highlight, made by its owner; the note the sync writes for it. */

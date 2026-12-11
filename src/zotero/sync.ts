@@ -124,7 +124,7 @@ export interface Discovery {
 	/** noteError: null if the note telling the owner how to fix it is in their group, else why it is not. */
 	refused: { id: number; name: string; why: string; noteError?: string | null }[];
 	/** Groups whose owner is not in the AMYBO group: not synced, nothing left in them; the admin told once each. */
-	outsiders: { id: number; name: string; owner: number | null }[];
+	outsiders: { id: number; name: string; owner: number | null; ownerName: string | null }[];
 	left: number[];
 }
 /** What /groups/<id> and /users/<id>/groups say about a group (the parts the sync looks at). */
@@ -234,6 +234,28 @@ async function notifyAdmin(env: ZoteroEnv, subject: string, lines: string[]) {
 	}
 }
 
+/** One email per refused group: who and where, and a note the admin can forward as it stands. */
+function outsiderEmail(g: { id: number; name: string; owner: number | null; ownerName: string | null }, amyboGroup: string) {
+	const who = g.ownerName
+		? `Owner: Zotero user name ${g.ownerName}, https://www.zotero.org/${encodeURIComponent(g.ownerName)}`
+		: `Owner: their Zotero user name is not known (the group has nothing in it to read it from); their user number is ${g.owner ?? 'unknown'}.`;
+	const join = `https://www.zotero.org/groups/${amyboGroup}`;
+	return {
+		subject: `Zotero sync: not syncing ${g.name} (owner not in the AMYBO group)`,
+		lines: [
+			`Not synced: "${g.name}" (group ${g.id}), https://www.zotero.org/groups/${g.id}`,
+			who,
+			'Its owner is not a member of the AMYBO Zotero group, and only members\' papers are synced. Nothing was left in their group. It is picked up within the hour of the owner joining the AMYBO group, with nothing for them to redo.',
+			[
+				'Ready to forward:',
+				'Thank you for sharing your Zotero group with AMYBO. Syncing is for members of the AMYBO Zotero group, so your papers are not being copied yet.',
+				`Please join the group here: ${join}`,
+				'Once you have joined, your group is picked up automatically within the hour. Nothing needs redoing.',
+			].join('\n\n'),
+		],
+	};
+}
+
 /** The admin's email: whether the owner of a refused no-key group was told, by a note in their group. */
 const noteLine = (noteError: string | null | undefined) =>
 	noteError ? ` A note telling the owner how to fix it could not be left in their group: ${noteError}.` : ' A note telling the owner how to fix it was left in their group.';
@@ -334,7 +356,9 @@ export async function runZoteroSync(env: ZoteroEnv, o: RunOptions = {}): Promise
 	let people = await select();
 	// At most hourly: which groups the AMYBO account has been added to (the no-key way to share).
 	const discover = !o.userIds && !!amybo && env.ZOTERO_DISCOVER !== 'false' && now() - Number((await getMeta(db, 'discovered_at')) ?? 0) >= DISCOVER_MS;
-	if (!people.length && !discover) return { ...report, why: o.userIds ? 'nobody named is syncing' : 'nobody due' };
+	// Every tick, one request: a group the AMYBO account was added to since the last look is looked at now, not within the hour.
+	const peek = !discover && !o.userIds && !!amybo && env.ZOTERO_DISCOVER !== 'false' && !!Number(await getMeta(db, 'amybo_uid'));
+	if (!people.length && !discover && !peek) return { ...report, why: o.userIds ? 'nobody named is syncing' : 'nobody due' };
 	const lock = await takeLock(db, now());
 	if (!lock) return { ...report, why: 'locked: another run is under way' };
 
@@ -344,13 +368,13 @@ export async function runZoteroSync(env: ZoteroEnv, o: RunOptions = {}): Promise
 	const run = new Run({ ...env, DB: countingDb(db, d1) }, client, now, d1, posNum(env.ZOTERO_MAX_D1, 700));
 	report.ran = true;
 	try {
-		if (discover) {
+		if (discover || peek) {
 			try {
-				report.discovered = await run.discover();
+				if (discover || (await run.hasNewGroup())) report.discovered = await run.discover();
 			} catch (e) {
 				if (e instanceof OutOfBudget || e instanceof ZoteroPause || e instanceof GroupKeyError) throw e;
 				// Tried again in an hour; the keyed sign-ups carry on regardless.
-				await setMeta(db, 'discovered_at', String(now()));
+				if (discover) await setMeta(db, 'discovered_at', String(now()));
 				await log(db, null, 'discover-failed', String((e as Error)?.message ?? e));
 			}
 			people = await select();
@@ -519,6 +543,32 @@ class Run {
 	}
 
 	/**
+	 * Every tick (5 minutes): has the AMYBO account been added to a group the last look did not see? One request (the
+	 * account's group list); the full look runs only if so, so a refused group is known within one tick, not the hour.
+	 */
+	async hasNewGroup(): Promise<boolean> {
+		const uid = Number(await getMeta(this.db, 'amybo_uid'));
+		if (!uid) return false;
+		const seen = new Set(parseJson<number[]>(await getMeta(this.db, 'groups_seen'), []).map(String));
+		const list = (await this.group(() => this.client.getAll<{ id: number }>(`/users/${uid}/groups?format=json`, this.env.ZOTERO_GROUP_KEY!)))?.items ?? [];
+		return list.some((g) => String(g.id) !== this.G && !seen.has(String(g.id)));
+	}
+
+	/** A refused group's owner, by Zotero user name, from what they made in it (none made: unknown). One request. */
+	private async ownerName(gid: number, owner: number | null): Promise<string | null> {
+		try {
+			const r = await this.client.get<ZObj[]>(`/groups/${gid}/items?format=json&limit=25`, this.env.ZOTERO_GROUP_KEY!);
+			for (const o of Array.isArray(r.data) ? r.data : []) {
+				const by = o.meta?.createdByUser;
+				if (by?.username && (owner == null || by.id === owner)) return by.username.trim() || null;
+			}
+		} catch (e) {
+			if (e instanceof OutOfBudget || e instanceof ZoteroPause) throw e;
+		}
+		return null;
+	}
+
+	/**
 	 * The no-key way: every group the AMYBO account has been added to, other than the AMYBO group and groups someone
 	 * already shares with a key of their own, is a source (all of it, as with a group key). Only if groupGate passes;
 	 * otherwise the admin is told once. A group the account is no longer in drops out; its copies stay.
@@ -580,7 +630,8 @@ class Run {
 			// Members only: the owner must be in the AMYBO group. Nothing is synced and nothing is left in their group.
 			if (!members.has(g.data.owner ?? 0)) {
 				if (before && before.status !== 'refused') await this.db.prepare("UPDATE zotero_people SET status = 'refused', stop_reason = ?, updated_at = ? WHERE user_id = ?").bind(NOT_MEMBER, now, -g.id).run();
-				if (reported[g.id] !== NOT_MEMBER) out.outsiders.push({ id: g.id, name, owner: g.data.owner ?? null });
+				// Looked up before it is recorded as reported: if that runs out of requests, the whole look is repeated.
+				if (reported[g.id] !== NOT_MEMBER) out.outsiders.push({ id: g.id, name, owner: g.data.owner ?? null, ownerName: await this.ownerName(g.id, g.data.owner ?? null) });
 				reported[g.id] = NOT_MEMBER;
 				continue;
 			}
@@ -625,8 +676,10 @@ class Run {
 		}
 		await setMeta(this.db, 'nokey_reported', JSON.stringify(reported));
 		await setMeta(this.db, 'discovered_at', String(this.now()));
-		if (out.outsiders.length) {
-			await notifyAdmin(this.env, 'Zotero sync: groups from people outside the AMYBO group', out.outsiders.map((g) => `Not synced: "${g.name}" (group ${g.id}, owner ${g.owner ?? '?'}). Its owner is not a member of the AMYBO Zotero group, and only members' papers are synced. Nothing was left in their group. It is picked up within the hour of the owner joining the AMYBO group.`));
+		await setMeta(this.db, 'groups_seen', JSON.stringify(list.map((g) => g.id).filter((id) => String(id) !== this.G)));
+		for (const g of out.outsiders) {
+			const mail = outsiderEmail(g, this.G);
+			await notifyAdmin(this.env, mail.subject, mail.lines);
 		}
 		if (out.added.length || out.refused.length) {
 			const named = (id: number) => `"${String(list.find((g) => g.id === id)?.data.name ?? id)}" (group ${id}, owner ${list.find((g) => g.id === id)?.data.owner ?? '?'})`;
