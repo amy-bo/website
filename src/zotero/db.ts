@@ -1,4 +1,4 @@
-// Zotero sync: the D1 tables (eventsandeye/migrations/0018_zotero_sync.sql, 0019_zotero_adaptive.sql, 0021_zotero_folders.sql, 0022_zotero_source.sql).
+// Zotero sync: the D1 tables (eventsandeye/migrations/0018_zotero_sync.sql, 0019_zotero_adaptive.sql, 0021_zotero_folders.sql, 0022_zotero_source.sql, 0023_zotero_highlights_once.sql, 0024_zotero_owner_name.sql).
 import type { D1Database } from '@cloudflare/workers-types';
 import { type GroupEntry, type GroupLookup, groupEntry, type ZoteroData } from './core';
 
@@ -34,6 +34,8 @@ export interface PersonRow {
 	/** Migration 0022: 'amybo' for a group shared with the AMYBO account (no key; user_id is -<group id>); else a key. */
 	via?: string | null;
 	owner_id?: number | null;
+	/** Migration 0024: a no-key group's owner as Zotero names them (name, else user name), for the highlights note. */
+	owner_name?: string | null;
 }
 export interface ItemRow {
 	user_id: number;
@@ -52,6 +54,8 @@ export interface ItemRow {
 	/** Migration 0021: the person's folders the paper was in (JSON keys), and its unmatched folder paths (JSON). */
 	folders?: string | null;
 	unmatched?: string | null;
+	/** Migration 0023: 1 once the admin has been told the paper's highlights note was shortened. */
+	capped?: number | null;
 }
 
 export const nowIso = () => new Date().toISOString();
@@ -146,11 +150,11 @@ export async function itemRows(db: D1Database, userId: number): Promise<Map<stri
 }
 export async function putItem(db: D1Database, row: ItemRow) {
 	await db
-		.prepare(`INSERT INTO zotero_items (user_id, source_key, group_key, state, reason, title, notes, annot_note, children, pushed_tags, payload_hash, synced_at, removed_at, folders, unmatched)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		.prepare(`INSERT INTO zotero_items (user_id, source_key, group_key, state, reason, title, notes, annot_note, children, pushed_tags, payload_hash, synced_at, removed_at, folders, unmatched, capped)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (user_id, source_key) DO UPDATE SET group_key = excluded.group_key, state = excluded.state, reason = excluded.reason, title = excluded.title,
 			notes = excluded.notes, annot_note = excluded.annot_note, children = excluded.children, pushed_tags = excluded.pushed_tags,
-			payload_hash = excluded.payload_hash, synced_at = excluded.synced_at, removed_at = excluded.removed_at, folders = excluded.folders, unmatched = excluded.unmatched`)
-		.bind(row.user_id, row.source_key, row.group_key, row.state, row.reason, row.title, row.notes, row.annot_note, row.children, row.pushed_tags, row.payload_hash, row.synced_at, row.removed_at, row.folders ?? null, row.unmatched ?? null)
+			payload_hash = excluded.payload_hash, synced_at = excluded.synced_at, removed_at = excluded.removed_at, folders = excluded.folders, unmatched = excluded.unmatched, capped = excluded.capped`)
+		.bind(row.user_id, row.source_key, row.group_key, row.state, row.reason, row.title, row.notes, row.annot_note, row.children, row.pushed_tags, row.payload_hash, row.synced_at, row.removed_at, row.folders ?? null, row.unmatched ?? null, row.capped ?? null)
 		.run();
 }

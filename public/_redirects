@@ -1,3 +1,9 @@
+# Short links (amy.bo/<path> forwards to amybo.org/<path>).
+/zotero  /zotero/sync/  302
+/zotero/  /zotero/sync/  302
+/Zotero  /zotero/sync/  302
+/Zotero/  /zotero/sync/  302
+
 # Old Hugo/Docsy URLs.
 /docs/electropioreactor/electropioreactor-v0.02  /projects/past/electropioreactor-v0-02/  301
 /docs/electropioreactor/electropioreactor-v0.02/  /projects/past/electropioreactor-v0-02/  301
