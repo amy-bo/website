@@ -1,0 +1,155 @@
+/* logsave slice: log block, note block, save / share / reports / export, import progress, print. */
+
+/* ---------- log block ---------- */
+.log-search-wrap{position:relative;display:flex;align-items:center;color:var(--ink2)}
+.log-search-wrap .icon{position:absolute;left:10px;pointer-events:none}
+.log-search{width:240px;padding-left:32px;height:32px}
+.log-chips{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:10px 0 10px}
+.lchip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:1px solid var(--rule);border-radius:999px;background:var(--bg);color:var(--ink2);font-size:13px;white-space:nowrap}
+.lchip:hover{border-color:var(--ink2);color:var(--ink)}
+.lchip-n{font-variant-numeric:tabular-nums;font-size:12px}
+.lchip[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+.lchip-sep{width:1px;height:18px;background:var(--rule);margin:0 4px}
+.log-scroll{max-height:min(560px,70vh);overflow:auto;overscroll-behavior:contain;border-top:1px solid var(--rule);scroll-padding:40px 0}
+.log-group{font-size:12px;font-weight:600;color:var(--ink2);letter-spacing:.02em;padding:12px 0 4px 14px}
+.log-pinned .log-list{border-bottom:1px solid var(--rule)}
+.le{position:relative;display:flex;align-items:flex-start;border-bottom:1px solid var(--rule)}
+.log-list .le:last-child{border-bottom:0}
+.le::before{content:'';position:absolute;left:2px;top:8px;bottom:8px;width:3px;border-radius:2px;background:var(--c)}
+.le:hover{background:var(--paper)}
+.le.is-active{background:var(--tint)}
+.le.is-flash{animation:le-flash 1.8s var(--ease)}
+@keyframes le-flash{0%,35%{background:light-dark(rgba(242,166,0,.3),rgba(224,160,64,.28))}100%{background:transparent}}
+.le-main{flex:1;min-width:0;display:grid;grid-template-columns:64px 150px minmax(0,1fr);column-gap:14px;align-items:baseline;border:0;background:none;text-align:left;padding:7px 6px 7px 14px;color:var(--ink);font-size:14px;border-radius:2px}
+.le-main:focus-visible{outline:2px solid var(--pru);outline-offset:-2px}
+.le-time{text-align:right;font-variant-numeric:tabular-nums;color:var(--ink2);font-size:13px;white-space:nowrap}
+.le-cat{font-size:12px;color:var(--ink2);line-height:1.35;overflow-wrap:anywhere;min-width:0} /* wraps rather than clips (text spacing) */
+.le-cat-warn{color:var(--warn)}
+.le-msg{overflow-wrap:anywhere;line-height:1.45}
+.le-msg mark{background:light-dark(#fde68a,#5c4a12);color:inherit;border-radius:2px;padding:0 1px}
+.le-pin{flex:none;margin:4px 4px 0 0;opacity:0}
+.le:hover .le-pin,.le-pin:focus-visible,.le-pin.is-on{opacity:1}
+.le-pin.is-on{color:var(--pru)}
+.le-pin.is-on path{fill:currentColor;fill-opacity:.25}
+.log-empty{margin:0;padding:18px 14px;color:var(--ink2);font-size:14px}
+.log-more{padding:0 14px}
+.log-more:not(:empty){padding:10px 14px 12px}
+
+/* ---------- note block ---------- */
+.nb{padding:2px 48px 6px 0}
+.note-view{margin:0 -8px;padding:6px 8px;border-radius:var(--r);cursor:text;font:16px/1.65 var(--serif);max-width:76ch}
+.note-view:hover{background:var(--paper)}
+.note-view p{margin:0 0 .7em}
+.note-view p:last-child{margin-bottom:0}
+.note-view a{color:var(--pru);text-underline-offset:3px;text-decoration-thickness:1px}
+.note-empty{display:block;width:100%;text-align:left;border:1px dashed var(--rule);border-radius:var(--r);background:none;color:var(--ink2);padding:14px 12px;font:italic 16px/1.5 var(--serif)}
+.note-empty:hover{border-color:var(--ink2);color:var(--ink)}
+.note-area{display:block;width:100%;max-width:76ch;margin:0 -8px;padding:6px 8px;border:1px solid var(--pru);border-radius:var(--r);background:var(--bg);color:var(--ink);font:16px/1.65 var(--serif);resize:none;overflow:hidden}
+.note-area:focus{outline:none;box-shadow:0 0 0 1px var(--pru)}
+.note-hint{font-size:12px;color:var(--ink2);margin-top:6px;font-family:ui-monospace,Menlo,monospace;word-spacing:.3em}
+
+/* ---------- top bar additions ---------- */
+.ls-phone{display:none}
+.save-dot{display:none}
+.ls-fork[hidden],.top-actions .btn-primary[hidden]{display:none}
+.ls-forked{display:flex;align-items:center;gap:6px;margin:0 0 10px;font-size:13px;color:var(--ink2)}
+.ls-forked a{color:var(--pru);text-underline-offset:3px}
+@media print{.ls-fork,.ls-forked .icon{display:none}}
+
+/* ---------- save dialog, reports, share ---------- */
+.ls-form{padding:14px 20px 20px;display:flex;flex-direction:column;gap:6px}
+.ls-form .field{color:var(--ink);font-size:14px;font-weight:500}
+.ls-msg{margin:0;min-height:20px;font-size:13px;color:var(--ink2)}
+.ls-msg.is-bad{color:var(--bad)}
+.ls-msg.is-warn{color:var(--warn)}
+.ls-where{margin:0;font-size:12.5px;color:var(--ink2);overflow-wrap:anywhere}
+.ls-path{color:var(--ink)}
+.ls-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.ls-reports{padding:12px 20px 20px}
+.ls-bar{display:flex;justify-content:flex-end;margin-bottom:8px}
+.ls-list{list-style:none;margin:0;padding:0;border-top:1px solid var(--rule);max-height:min(60vh,520px);overflow:auto}
+.ls-item{display:flex;align-items:center;gap:4px;border-bottom:1px solid var(--rule)}
+.ls-open{flex:1;min-width:0;display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:10px;align-items:center;border:0;background:none;text-align:left;padding:10px 8px;color:var(--ink);border-radius:var(--r)}
+.ls-open:hover{background:var(--paper)}
+.ls-open .tag{grid-row:1/3;grid-column:2}
+.ls-title{font:600 15.5px/1.35 var(--serif);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ls-meta{font-size:12.5px;color:var(--ink2);font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ls-empty{padding:16px 8px;color:var(--ink2);font-size:14px}
+.ls-undo{display:flex;align-items:center;gap:8px;padding:8px;font-size:14px;color:var(--ink2);border-bottom:1px solid var(--rule)}
+.ls-del{flex:none;margin-right:4px}
+.ls-del:hover:not(:disabled){color:var(--bad)}
+.ls-share{width:340px;max-width:100%;display:flex;flex-direction:column;gap:10px}
+.ls-h{margin:0;font:600 16px/1.3 var(--serif)}
+.ls-link{font-size:13px;color:var(--ink2);text-overflow:ellipsis}
+.ls-share-row{display:flex;gap:8px;align-items:center}
+.ls-note{margin:0;font-size:12.5px;color:var(--ink2)}
+
+/* ---------- import ---------- */
+.imp{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:61;display:flex;align-items:center;gap:12px;background:var(--bg);border:1px solid var(--rule);border-radius:8px;box-shadow:var(--shadow);padding:10px 14px;font-size:14px}
+.imp progress{width:160px;accent-color:var(--pru)}
+.card-wrap{position:relative;display:flex}
+.card-wrap .card{flex:1;min-width:0}
+.card-del{position:absolute;right:6px;bottom:6px}
+.card-del:hover:not(:disabled){color:var(--bad)}
+.is-drop{outline:2px dashed var(--pru);outline-offset:10px;border-radius:8px}
+
+.print-head{display:none}
+
+/* ---------- touch and phones ---------- */
+@media (pointer:coarse){
+	.le-pin{opacity:.6}
+	.lchip{height:44px;min-width:44px}
+	.le-main{padding-top:10px;padding-bottom:10px}
+}
+@media (max-width:699px){
+	.top.has-logsave .top-in{height:auto;min-height:52px;padding-top:4px;padding-bottom:4px;gap:2px}
+	.top.has-logsave h1{flex:1 1 auto;font-size:15px;line-height:1.25;padding:2px 0}
+	.top.has-logsave h1 .edit{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;overflow:hidden;overflow-wrap:anywhere}
+	.top.has-logsave h1 .edit:focus{display:block;-webkit-line-clamp:none}
+	.top.has-logsave .grow{display:none}
+	.top.has-logsave .top-actions{flex:none}
+	.top.has-logsave .top-actions [aria-label^="Theme"],.top.has-logsave .top-actions [aria-label^="Redo"]{display:none}
+	.top.has-logsave .top-actions .btn-primary{margin-left:2px;padding:0 12px}
+	.ls-desk{display:none}
+	.ls-phone{display:inline-flex}
+	.save-dot{display:block;width:10px;height:10px;border-radius:50%;background:var(--warn);border:2px solid var(--bg);margin:-26px 0 0 -12px;align-self:center;position:relative;z-index:1}
+	.log-search-wrap{width:100%}
+	.log-search{width:100%}
+	.le-main{grid-template-columns:auto minmax(0,1fr);row-gap:2px;column-gap:10px}
+	.le-time{text-align:left}
+	.le-msg{grid-column:1/-1}
+	.log-chips{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin-right:-12px;padding-right:12px}
+	.nb{padding-right:40px}
+	.imp{bottom:72px;max-width:calc(100vw - 24px)}
+}
+
+/* ---------- print ---------- */
+@page{margin:15mm}
+@media print{
+	:root,:root[data-theme=dark]{color-scheme:light}
+	body{display:block;background:#fff;color:#000}
+	.skip,.top,.tray,.foot,.addbar,.block-more,.block-controls,.chart-reset,.toasts,.readout,.chart-tip,.pop,.imp,
+	.log-chips,.log-search-wrap,.le-pin,.log-more,.note-hint,.note-empty,.chart-cursor,.ev-tip{display:none!important}
+	.main{max-width:none;padding:0;margin:0}
+	.print-head{display:block;margin:0 0 8px;padding-bottom:8px;border-bottom:1px solid #ccc}
+	.print-title{margin:0;font:600 22px/1.25 var(--serif)}
+	.print-meta{margin:4px 0 0;font-size:12px;color:#444}
+	.print-runs{list-style:none;margin:6px 0 0;padding:0;font-size:11.5px;color:#222}
+	.print-run{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.5}
+	.print-run .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:0;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+	.print-blurb{color:#555}
+	.block-chart,.chart,.cb-cell,.chart-plot{break-inside:avoid;page-break-inside:avoid}
+	select,input,.ib,.seg,.btn,.link,.chart-reset,.mcard,.chart-marquee,.chart-span,.mb-drop,.mb-addtile{display:none!important}
+	.block{break-inside:avoid;page-break-inside:avoid;padding-top:12px}
+	.block-log{break-inside:auto;page-break-inside:auto}
+	.le{break-inside:avoid}
+	.log-scroll{max-height:none;overflow:visible}
+	.chart-plot canvas{max-width:100%!important;height:auto!important}
+	.note-view:hover,.le:hover{background:none}
+	.le.is-active{background:none}
+	a{color:inherit}
+}
+.ls-asks:empty{display:none}
+.ls-ask{margin:0 0 10px;padding:10px 12px;border:1px solid var(--pru);border-radius:var(--r);font-size:14px}
+.tag-master{flex:none;color:var(--pru);border-color:currentColor}
+.ls-del.is-on{color:var(--pru)}

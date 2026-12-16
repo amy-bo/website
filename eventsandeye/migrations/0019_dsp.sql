@@ -78,6 +78,18 @@ CREATE TABLE IF NOT EXISTS dsp_votes (
 	PRIMARY KEY (poll_id, person_id)
 );
 
+-- dsp_versions: earlier copies, so an edit can be undone. kind 'writeups' (ref: the author's id; data: their whole
+-- write-ups document) or 'poll' (ref: the poll id; data: question, text and options). The last 100 per kind and ref.
+CREATE TABLE IF NOT EXISTS dsp_versions (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	kind TEXT NOT NULL CHECK (kind IN ('writeups', 'poll')),
+	ref TEXT NOT NULL,
+	data TEXT NOT NULL,
+	saved_at TEXT NOT NULL,
+	saved_by TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS dsp_versions_ref ON dsp_versions (kind, ref, id);
+
 -- Martin, as hello@amybo.org (ADMIN_EMAILS), with the public name Martin.
 INSERT INTO dsp_people (id, email_key, public_name, name_key, created_at)
 	VALUES ('umartin', '65ce968d6bed78dc6954bd217c8790d35b23d9a358ea7a47c370f727e9e72bd5', 'Martin', 'martin', '2026-12-08T12:00:00Z')

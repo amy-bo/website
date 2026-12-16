@@ -11,8 +11,9 @@
 import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
 import {
 	checkDoc, checkName, checkSuggestion, cleanSlug, type Coll, COLLS, DspError, nameKey, parseOptions, parseTopic, type Role, tally, topicId,
-	checkRanking, rankTally, splitRanking,
+	checkRanking, rankTally, splitRanking, checkWriteupViews, type WriteupItem,
 } from './core';
+import { labApi, labPage } from './lab';
 
 export interface DspEnv {
 	DB: D1Database;
@@ -233,6 +234,44 @@ function sameSite(request: Request) {
 	if (!origin && !site) throw new DspError('Changes must come from the page.', 403);
 }
 
+async function saveVersion(env: DspEnv, kind: string, ref: string, data: string, by: string) {
+	await env.DB.batch([
+		env.DB.prepare('INSERT INTO dsp_versions (kind, ref, data, saved_at, saved_by) VALUES (?, ?, ?, ?, ?)').bind(kind, ref, data, nowIso(), by),
+		env.DB.prepare('DELETE FROM dsp_versions WHERE kind = ? AND ref = ? AND id NOT IN (SELECT id FROM dsp_versions WHERE kind = ? AND ref = ? ORDER BY id DESC LIMIT 100)').bind(kind, ref, kind, ref),
+	]);
+}
+
+async function mayEditVersions(env: DspEnv, me: Me, kind: string, ref: string) {
+	if (me.admin) return;
+	if (kind === 'writeups' && ref === me.id) return;
+	if (kind === 'poll') { const p = await env.DB.prepare('SELECT owner_id FROM dsp_polls WHERE id = ?').bind(ref).first<{ owner_id: string }>(); if (p && p.owner_id === me.id) return; }
+	throw new DspError('Only the author can see earlier versions.', 403);
+}
+
+function cleanText(v: unknown, max: number, what: string, allowEmpty = false): string {
+	const t = String(v ?? '').replace(/\r/g, '').trim();
+	if (!t && !allowEmpty) throw new DspError(`${what} cannot be empty.`);
+	if (t.length > max) throw new DspError(`${what} is too long (${max} characters at most).`);
+	return t;
+}
+
+/** New option list for a poll: existing keys kept, new options get a key made from their label. */
+function editOptions(v: unknown, old: { key: string; label: string }[]): { key: string; label: string }[] {
+	if (!Array.isArray(v) || !v.length) throw new DspError('Keep at least one option.');
+	if (v.length > 30) throw new DspError('30 options at most.');
+	const used = new Set<string>(), oldKeys = new Set(old.map((o) => o.key));
+	return v.map((o, i) => {
+		const label = cleanText((o as { label?: unknown })?.label, 400, `Option ${i + 1}`);
+		let key = String((o as { key?: unknown })?.key ?? '');
+		if (!oldKeys.has(key) || used.has(key)) {
+			const stem = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'option';
+			key = stem; for (let n = 2; used.has(key) || (oldKeys.has(key) && key !== String((o as { key?: unknown })?.key ?? '')); n++) key = `${stem}-${n}`;
+		}
+		used.add(key);
+		return { key, label };
+	});
+}
+
 function needName(me: Me) {
 	if (!me.name) throw new DspError('Choose the name others will see first.', 403, 'need_name');
 }
@@ -266,6 +305,22 @@ async function forumTopic(env: DspEnv, id: number, waitUntil?: (p: Promise<unkno
 	}
 }
 
+/** Every write-up item of every author (a few dozen at most), for view names. */
+async function allWriteupItems(env: DspEnv): Promise<{ author: string; item: WriteupItem }[]> {
+	const rows = await env.DB.prepare("SELECT author, data FROM dsp_docs WHERE coll = 'writeups'").all<{ author: string; data: string }>();
+	const out: { author: string; item: WriteupItem }[] = [];
+	for (const r of rows.results) {
+		try { for (const item of (JSON.parse(r.data).items ?? [])) if (item && typeof item === 'object') out.push({ author: r.author, item }); } catch {}
+	}
+	return out;
+}
+/** The saved view of an experiment with this name (any case), if there is one. */
+async function findView(env: DspEnv, exp: string, name: unknown): Promise<{ author: string; view: string } | null> {
+	const key = nameKey(name);
+	const hit = (await allWriteupItems(env)).find((i) => typeof i.item.view === 'string' && nameKey(i.item.view) === key && String(i.item.exp ?? 'glas26dec') === exp);
+	return hit ? { author: hit.author, view: String(hit.item.view) } : null;
+}
+
 export async function dspApi(ctx: Ctx): Promise<Response> {
 	const { env, request } = ctx;
 	const url = new URL(request.url);
@@ -273,10 +328,16 @@ export async function dspApi(ctx: Ctx): Promise<Response> {
 	const q = url.searchParams;
 	try {
 		const email = await signedInEmail(env, request);
-		if (!email) throw new DspError('Please sign in.', 401, 'sign_in');
-		const me = await whoAmI(env, email);
 		const m = request.method;
+		// Signed out, the report builder may still read (experiment data, saved reports, master reports): the Log in
+		// dialog appears only when someone saves, forks or adds photos. Uploaded photos and clips stay sign-in only.
+		const readableSignedOut = m === 'GET' && /^(data\/(index\.json|exp\/[a-z0-9-]{1,64}\.json)|lab\/index\.json|lab\/docs\/reports|lab\/masters)$/.test(path);
+		if (!email && !readableSignedOut) throw new DspError('Please sign in.', 401, 'sign_in');
+		const me: Me = email ? await whoAmI(env, email) : { id: '', name: null, admin: false, remote: null };
 		if (m !== 'GET' && m !== 'HEAD') sameSite(request);
+
+		// The report builder (/DSP/reports): saved reports, photos and video. src/dsp/lab.ts.
+		if (path.startsWith('lab/')) return await labApi(env, request, me, path.slice(4));
 
 		// The experiments' data files, from R2 (later: built from the live points in D1, in the same shape).
 		if (m === 'GET' && path.startsWith('data/')) {
@@ -296,6 +357,8 @@ export async function dspApi(ctx: Ctx): Promise<Response> {
 			if (!env.DSP_DATA) throw new DspError('The data store is not set up (DSP_DATA).', 503, 'unavailable');
 			const key = `dsp/media/${file}`;
 			const headers: Record<string, string> = { 'content-type': type, 'cache-control': 'private, max-age=3600', 'accept-ranges': 'bytes', 'x-content-type-options': 'nosniff' };
+			// Model pages run in a sandbox of their own (no access to this site's sign-in or pages), framed or opened alone.
+			if (type.startsWith('text/html')) headers['content-security-policy'] = "sandbox allow-scripts allow-popups; frame-ancestors 'self'";
 			// Video players (Safari on a phone in particular) ask for byte ranges.
 			const want = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('range') ?? '');
 			if (want && (want[1] || want[2])) {
@@ -315,13 +378,19 @@ export async function dspApi(ctx: Ctx): Promise<Response> {
 		}
 
 		if (m === 'GET' && path === 'me') {
-			let role: Role | null = null, ownerId: string | null = null, ownerErr: string | null = null, label: string | null = null;
+			let role: Role | null = null, ownerId: string | null = null, ownerErr: string | null = null, label: string | null = null, view: string | null = null;
 			if (q.get('exp')) {
 				const exp = await getExp(env, q.get('exp'));
 				role = roleIn(me, exp); label = exp.label;
-				try { ownerId = await storyOwner(env, exp, q.get('owner')); } catch (e) { ownerErr = e instanceof DspError ? e.message : 'Not found.'; }
+				try { ownerId = await storyOwner(env, exp, q.get('owner')); } catch (e) {
+					ownerErr = e instanceof DspError ? e.message : 'Not found.';
+					// Not a person: perhaps a saved view of this experiment with that name (/DSP/<EXPERIMENT>/<view name>).
+					const found = q.get('owner') ? await findView(env, exp.slug, q.get('owner')) : null;
+					if (found) { ownerId = found.author; view = found.view; ownerErr = null; }
+				}
 			}
-			return json({ id: me.id, name: me.name, admin: me.admin, student: !!me.remote?.viaCode, role, exp: label, ownerId, ownerError: ownerErr, nameFromRemote: !!(me.remote && me.name) });
+			// guest: the local server's stand-in visitor (no sign-in cookie): the report page offers Log in to them.
+			return json({ id: me.id, name: me.name, admin: me.admin, student: !!me.remote?.viaCode, guest: isDev(env) && email === 'dev@localhost', role, exp: label, ownerId, ownerError: ownerErr, view, nameFromRemote: !!(me.remote && me.name) });
 		}
 
 		if (m === 'POST' && path === 'name') {
@@ -329,12 +398,53 @@ export async function dspApi(ctx: Ctx): Promise<Response> {
 			const { name, key } = checkName((await body(request)).name);
 			const clash = await env.DB.prepare('SELECT 1 FROM remote_applications WHERE name_key = ?').bind(key).first().catch(() => null);
 			if (clash) throw new DspError('That name is taken; choose another.', 409, 'name_taken');
+			// A name is also a link (/DSP/<EXPERIMENT>/<name>): it may not be a saved view's name already.
+			if ((await allWriteupItems(env)).some((i) => typeof i.item.view === 'string' && nameKey(i.item.view) === key)) throw new DspError('That name is taken by a saved view; choose another.', 409, 'name_taken');
 			try {
 				await env.DB.prepare('UPDATE dsp_people SET public_name = ?, name_key = ? WHERE id = ?').bind(name, key, me.id).run();
 			} catch {
 				throw new DspError('That name is taken; choose another.', 409, 'name_taken');
 			}
 			return json({ ok: true, name });
+		}
+
+		// Version history: earlier copies of a write-up document or a poll, newest first.
+		if (m === 'GET' && path === 'versions') {
+			const kind = q.get('kind') === 'poll' ? 'poll' : 'writeups', ref = String(q.get('ref') ?? '');
+			await mayEditVersions(env, me, kind, ref);
+			const rows = await env.DB.prepare('SELECT id, saved_at, saved_by, length(data) AS size FROM dsp_versions WHERE kind = ? AND ref = ? ORDER BY id DESC LIMIT 100').bind(kind, ref).all();
+			return json({ versions: rows.results });
+		}
+		if (m === 'GET' && path === 'version') {
+			const v = await env.DB.prepare('SELECT * FROM dsp_versions WHERE id = ?').bind(Number(q.get('id'))).first<{ kind: string; ref: string; data: string; saved_at: string }>();
+			if (!v) throw new DspError('Not found.', 404, 'not_found');
+			await mayEditVersions(env, me, v.kind, v.ref);
+			return json({ kind: v.kind, ref: v.ref, savedAt: v.saved_at, data: JSON.parse(v.data) });
+		}
+		// The bucket's media files, for the editor's picker; uploads by the experiment admin only.
+		if (m === 'GET' && path === 'media-list') {
+			if (!env.DSP_DATA) throw new DspError('The data store is not set up (DSP_DATA).', 503, 'unavailable');
+			const out: { name: string; size: number }[] = [];
+			let cursor: string | undefined;
+			do {
+				const page = await env.DSP_DATA.list({ prefix: 'dsp/media/', cursor });
+				for (const o of page.objects) out.push({ name: o.key.slice(10), size: o.size });
+				cursor = page.truncated ? page.cursor : undefined;
+			} while (cursor && out.length < 2000);
+			return json({ files: out.sort((a, b) => a.name.localeCompare(b.name)) });
+		}
+		if (m === 'PUT' && path.startsWith('media/')) {
+			if (!me.admin) throw new DspError('Only the organiser can add pictures and clips.', 403);
+			const file = path.slice(6).toLowerCase();
+			const type = MEDIA[(/\.([a-z0-9]+)$/.exec(file) ?? [])[1] ?? ''];
+			if (!type || !/^[a-z0-9][a-z0-9._-]{0,120}$/.test(file)) throw new DspError('Use a name of letters, digits, dots and dashes ending .jpg, .png, .webp, .mp4, .webm, .mov or .html.');
+			if (!env.DSP_DATA) throw new DspError('The data store is not set up (DSP_DATA).', 503, 'unavailable');
+			const size = Number(request.headers.get('content-length') ?? '0');
+			if (size > 60_000_000) throw new DspError('Too large: 60 MB at most.', 413, 'quota_exceeded');
+			const bytes = await request.arrayBuffer();
+			if (bytes.byteLength > 60_000_000) throw new DspError('Too large: 60 MB at most.', 413, 'quota_exceeded');
+			await env.DSP_DATA.put(`dsp/media/${file}`, bytes, { httpMetadata: { contentType: type } });
+			return json({ ok: true, name: file, size: bytes.byteLength });
 		}
 
 		if (m === 'GET' && path.startsWith('docs/')) {
@@ -348,7 +458,25 @@ export async function dspApi(ctx: Ctx): Promise<Response> {
 			if (!COLLS.includes(coll) || !author) throw new DspError('Not found.', 404, 'not_found');
 			if (author !== me.id && !me.admin) throw new DspError('You can change only your own views, notes and stories.', 403, 'invalid_argument');
 			needName(me);
-			const data = checkDoc(await body(request));
+			let data = checkDoc(await body(request));
+			if (coll === 'writeups') {
+				// Named views (/DSP/<EXPERIMENT>/<view name>): names checked against reserved names, people and others' views.
+				const items = (JSON.parse(data) as { items: WriteupItem[] }).items;
+				if (items.some((i) => i && typeof i === 'object' && i.view)) {
+					const others = (await allWriteupItems(env)).filter((i) => i.author !== author).map((i) => i.item);
+					const keys = [...new Set(items.filter((i) => i && i.view).map((i) => nameKey(i.view)))];
+					const people = new Set<string>();
+					for (const k of keys) {
+						const p = await env.DB.prepare('SELECT 1 FROM dsp_people WHERE name_key = ?').bind(k).first();
+						const r = await env.DB.prepare('SELECT 1 FROM remote_applications WHERE name_key = ?').bind(k).first().catch(() => null);
+						if (p || r) people.add(k);
+					}
+					data = checkDoc({ items: checkWriteupViews(items, others, (k) => people.has(k)) });
+				}
+				// Keep what was there as a version, so an edit can be undone (the last 100 per author).
+				const old = await env.DB.prepare('SELECT data FROM dsp_docs WHERE coll = ? AND author = ?').bind(coll, author).first<{ data: string }>();
+				if (old && old.data !== data) await saveVersion(env, 'writeups', author, old.data, me.id);
+			}
 			await env.DB.prepare('INSERT INTO dsp_docs (coll, author, data, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (coll, author) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at')
 				.bind(coll, author, data, nowIso()).run();
 			return json({ ok: true });
@@ -420,6 +548,27 @@ export async function dspApi(ctx: Ctx): Promise<Response> {
 				await env.DB.prepare('UPDATE dsp_polls SET status = ?, closed_at = ? WHERE id = ?').bind(b.status, b.status === 'closed' ? nowIso() : null, poll.id).run();
 			}
 			if ('forumTopic' in b) await env.DB.prepare('UPDATE dsp_polls SET forum_topic_id = ? WHERE id = ?').bind(topicId(b.forumTopic), poll.id).run();
+			if ('question' in b || 'hypothesis' in b || 'options' in b) {
+				const question = 'question' in b ? cleanText(b.question, 300, 'The question') : poll.question;
+				const hypothesis = 'hypothesis' in b ? cleanText(b.hypothesis, 3000, 'The text above the vote', true) : poll.hypothesis;
+				const opts = 'options' in b ? editOptions(b.options, parseOptions(poll.options)) : parseOptions(poll.options);
+				await saveVersion(env, 'poll', poll.id, JSON.stringify({ question: poll.question, hypothesis: poll.hypothesis, options: parseOptions(poll.options) }), me.id);
+				const gone = parseOptions(poll.options).map((o) => `o:${o.key}`).filter((c) => !opts.some((o) => `o:${o.key}` === c));
+				const ops = [env.DB.prepare('UPDATE dsp_polls SET question = ?, hypothesis = ?, options = ? WHERE id = ?').bind(question, hypothesis, JSON.stringify(opts), poll.id)];
+				if (gone.length) {
+					// Votes for an option that has been removed go; rankings lose that item.
+					const rows = (await env.DB.prepare('SELECT person_id, choice FROM dsp_votes WHERE poll_id = ?').bind(poll.id).all<{ person_id: string; choice: string }>()).results;
+					for (const r of rows) {
+						if (poll.kind === 'rank') {
+							const list = splitRanking(r.choice), rest = list.filter((c) => !gone.includes(c));
+							if (rest.length === list.length) continue;
+							ops.push(rest.length ? env.DB.prepare('UPDATE dsp_votes SET choice = ? WHERE poll_id = ? AND person_id = ?').bind(rest.join(','), poll.id, r.person_id)
+								: env.DB.prepare('DELETE FROM dsp_votes WHERE poll_id = ? AND person_id = ?').bind(poll.id, r.person_id));
+						} else if (gone.includes(r.choice)) ops.push(env.DB.prepare('DELETE FROM dsp_votes WHERE poll_id = ? AND person_id = ?').bind(poll.id, r.person_id));
+					}
+				}
+				await env.DB.batch(ops);
+			}
 			if (typeof b.removeSuggestion === 'string') {
 				const item = `s:${b.removeSuggestion}`;
 				if (poll.kind === 'rank') {
@@ -458,11 +607,43 @@ export async function dspApi(ctx: Ctx): Promise<Response> {
 
 /**
  * amybo.org/DSP/<EXPERIMENT>/<Name>[/<detail>] (any case): that person's write-up of the experiment (public/dsp/writeup.html),
- * or one of its detail pages. /DSP and /DSP/<EXPERIMENT> give the experiment admin's write-up. /dsp/ itself is the chart
- * explorer with every series, log and the automatic write-up ("Show all data").
+ * a saved view of that name (/DSP/<EXPERIMENT>/<view name>), or one of its detail pages. /DSP and /DSP/<EXPERIMENT> give the
+ * starting page: a summary from the experiment's own data and one chart, to which anyone signed in can add log entries,
+ * notes and charts and save the result as a named view. /dsp/ itself is the chart explorer with every series, log and the
+ * automatic write-up ("Show all data").
  */
 export async function dspPage(ctx: Ctx & { env: DspEnv & { ASSETS: { fetch: (r: Request | string) => Promise<Response> } } }): Promise<Response | null> {
 	const url = new URL(ctx.request.url);
+	// Local development only: /dsp/dev-login?as=martin (or a test address) sets the stand-in sign-in cookie and opens the
+	// write-up. Anywhere else (DEV_MODE unset, or not localhost) it does not exist.
+	if (/^\/dsp\/dev-login\/?$/i.test(url.pathname)) {
+		if (!isDev(ctx.env) || ctx.env.ACCESS_JWKS_JSON || !isLocal(ctx.request)) return new Response('Not found', { status: 404 });
+		const as = (url.searchParams.get('as') ?? 'martin').toLowerCase();
+		const email = as === 'martin' ? (ctx.env.ADMIN_EMAILS ?? '').split(',')[0].trim().toLowerCase() : as === 'none' ? 'none' : /^[a-z0-9._+-]+@[a-z0-9.-]+$/.test(as) ? as : '';
+		if (!email) return new Response('Not found', { status: 404 });
+		const to = /^\/(dsp|DSP)\/[A-Za-z0-9/%_ -]*$/.test(url.searchParams.get('to') ?? '') ? url.searchParams.get('to')! : '/DSP/GLAS26DEC/Martin';
+		return new Response(null, { status: 302, headers: { location: to, 'set-cookie': `dsp_dev_email=${email}; Path=/; SameSite=Lax; HttpOnly`, 'cache-control': 'no-store' } });
+	}
+	// /dsp/login?as=<email>&to=<path>: the report page's Log in and Sign up (and ?as=none, Log out). Locally (DEV_MODE on
+	// localhost, the tunnel included) it sets the stand-in sign-in as dev-login does; on amybo.org Cloudflare Access already
+	// guards /DSP, so it sends the person to Access's own sign-in (an emailed code) and back.
+	if (/^\/dsp\/login\/?$/i.test(url.pathname)) {
+		const want = url.searchParams.get('to') ?? '';
+		const to = /^\/(dsp|DSP)\/[A-Za-z0-9/%_ ?=&.-]*$/.test(want) && !want.startsWith('//') ? want : '/DSP/reports';
+		const back = url.searchParams.get('signup') ? `${to}${to.includes('?') ? '&' : '?'}signup` : to;
+		if (!isDev(ctx.env) || ctx.env.ACCESS_JWKS_JSON || !isLocal(ctx.request)) {
+			const host = url.hostname;
+			return new Response(null, { status: 302, headers: { location: `/cdn-cgi/access/login/${host}?redirect_url=${encodeURIComponent(back)}`, 'cache-control': 'no-store' } });
+		}
+		const as = (url.searchParams.get('as') ?? '').toLowerCase();
+		const email = as === 'none' ? 'none' : /^[a-z0-9._+-]+@[a-z0-9.-]+$/.test(as) ? as : '';
+		if (!email) return new Response('Not found', { status: 404 });
+		return new Response(null, { status: 302, headers: { location: back, 'set-cookie': `dsp_dev_email=${email}; Path=/; SameSite=Lax; HttpOnly`, 'cache-control': 'no-store' } });
+	}
+	// The report builder, /DSP/reports[/<name>], and its own files under /dsp/lab/ (src/dsp/lab.ts). The page itself opens
+	// signed out too (with its Log in dialog); its data still needs a sign-in.
+	const lab = await labPage(ctx.request, ctx.env.ASSETS, async () => true);
+	if (lab !== undefined) return lab;
 	// Files beside the pages (/dsp/amybo.js, /dsp/img/…) and the explorer itself (/dsp/) are served as they are.
 	const m = /^\/dsp(?:\/([a-z0-9-]+))?(?:\/([^/.]+))?(?:\/([a-z0-9-]+))?\/?$/i.exec(url.pathname);
 	if (!m || ctx.request.method !== 'GET' || url.pathname === '/dsp/') return null;
@@ -471,7 +652,9 @@ export async function dspPage(ctx: Ctx & { env: DspEnv & { ASSETS: { fetch: (r: 
 	if (!(await signedInEmail(ctx.env, ctx.request))) return new Response('Please sign in (Cloudflare Access).', { status: 401 });
 	let owner: string | null = null;
 	try { owner = ownerRaw ? decodeURIComponent(ownerRaw) : null; } catch { return new Response('Not found', { status: 404 }); }
-	const route = { exp: (expRaw ?? 'glas26dec').toLowerCase(), owner, detail: detailRaw ? detailRaw.toLowerCase() : null };
+	// /DSP/<EXPERIMENT> on its own: the starting page, built from the experiment's own data, from which anyone signed in
+	// can make and save a named view (/DSP/<EXPERIMENT>/<view name>).
+	const route = { exp: (expRaw ?? 'glas26dec').toLowerCase(), owner, detail: detailRaw ? detailRaw.toLowerCase() : null, start: !owner };
 	if (owner && !/^[\p{L}\p{N} _-]{1,24}$/u.test(owner)) return new Response('Not found', { status: 404 });
 	const page = await ctx.env.ASSETS.fetch(new Request(new URL('/dsp/writeup.html', url)));
 	const html = (await page.text()).replace('<!--DSP_ROUTE-->', `<script>window.DSP_ROUTE=${JSON.stringify(route).replace(/</g, '\\u003c')}</script>`);

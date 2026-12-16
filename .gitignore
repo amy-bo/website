@@ -54,3 +54,6 @@ pnpm-debug.log*
 .vibe-allow-op
 .vibe-allow-codex
 # <<< vibe-managed <<<
+
+# DSP Lab unit-test fixtures (real experiment files; not in the repo)
+tests/lab/fixtures/

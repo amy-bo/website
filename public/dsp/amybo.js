@@ -203,6 +203,7 @@
 		}
 		if (me.ownerError && ROUTE.owner) { const s = document.getElementById('dbmsg'); if (s) s.textContent = me.ownerError; }
 		if (!ROUTE.exp && !ROUTE.owner) return;
+		if (ROUTE.start && window.DSP_WRITEUP) return; // the starting page has no vote (the experiment admin's is on their write-up)
 		try { poll = (await call('poll?' + q({ exp: expForMe, owner: ROUTE.owner }))).poll; } catch (e) { poll = null; }
 		if (!poll) return;
 		const p = await user.profiles([me.ownerId]).catch(() => ({}));

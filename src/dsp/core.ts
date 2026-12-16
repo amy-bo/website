@@ -38,6 +38,43 @@ export function checkName(v: unknown): { name: string; key: string } {
 	return { name, key: name.toLowerCase() };
 }
 
+/** Names a saved view of an experiment cannot have: they are parts of the site's own addresses, or would read as one. */
+export const RESERVED_VIEW_NAMES = new Set([
+	'all', 'amybo', 'api', 'admin', 'assets', 'blank', 'data', 'dev-login', 'dsp', 'edit', 'help', 'img', 'index', 'login', 'logout',
+	'lab', 'media', 'new', 'none', 'reports', 'save', 'start', 'summary', 'view', 'views', 'writeup', 'writeups',
+]);
+
+/** A saved view's name, which is also the last part of its link (/DSP/<EXPERIMENT>/<view name>): the rules of a public
+ * name (2 to 24 letters, digits, spaces, hyphens, underscores), and not one of the reserved names. */
+export function checkViewName(v: unknown): { name: string; key: string } {
+	const { name, key } = checkName(v);
+	if (RESERVED_VIEW_NAMES.has(key)) throw new DspError(`"${name}" is part of the site's own addresses; choose another name for your view.`, 400, 'name_reserved');
+	return { name, key };
+}
+
+export interface WriteupItem { id?: unknown; exp?: unknown; view?: unknown }
+
+/**
+ * Checks the named views in an author's write-up document before it is saved. Each view name must be a good view name,
+ * used once per experiment in this document, not used by anyone else's view of the same experiment, and not anyone's
+ * public name (that link already shows their write-up). Returns the items with each view name cleaned.
+ * others: every other author's write-up items; isPerson: whether a lower-case name is someone's public name.
+ */
+export function checkWriteupViews(items: WriteupItem[], others: WriteupItem[], isPerson: (key: string) => boolean): WriteupItem[] {
+	const seen = new Set<string>();
+	const taken = new Set(others.filter((o) => o && typeof o.view === 'string' && o.view).map((o) => `${String(o.exp ?? 'glas26dec')}/${nameKey(o.view)}`));
+	return items.map((it) => {
+		if (!it || typeof it !== 'object' || it.view === undefined || it.view === null || it.view === '') return it;
+		const { name, key } = checkViewName(it.view);
+		const k = `${String(it.exp ?? 'glas26dec')}/${key}`;
+		if (seen.has(k)) throw new DspError(`You have two views called "${name}"; give one another name.`, 409, 'name_taken');
+		if (taken.has(k)) throw new DspError(`Someone else already has a view called "${name}" here; choose another name.`, 409, 'name_taken');
+		if (isPerson(key)) throw new DspError(`"${name}" is someone's name, and that link shows their write-up; choose another name for your view.`, 409, 'name_taken');
+		seen.add(k);
+		return { ...it, view: name };
+	});
+}
+
 /** One line of text: control characters out, spaces collapsed, cut to max. */
 export function cleanLine(v: unknown, max: number): string {
 	return String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);

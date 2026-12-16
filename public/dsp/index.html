@@ -114,7 +114,7 @@ details#more{flex-basis:100%}
 details#more summary{cursor:pointer;color:var(--pru);min-height:32px;display:flex;align-items:center}
 .morein{display:flex;flex-wrap:wrap;gap:8px 18px;padding:6px 0 4px}
 .badge{font-size:11px;border:1px solid var(--pru);color:var(--pru);border-radius:9px;padding:0 6px;vertical-align:1px}
-.badge.draft{border-color:var(--ev2);color:var(--ev2)}
+.badge.draft{border-color:light-dark(#9a5800,#f2a600);color:light-dark(#9a5800,#f2a600)}
 .story{background:var(--paper);border-radius:8px;padding:12px 14px;margin-bottom:12px}
 .story h3{font-size:17px;margin:4px 0 6px}
 .story p{margin:6px 0;max-width:70ch}
@@ -127,8 +127,8 @@ h3.wh{font-size:14px;font-weight:600;margin:12px 0 0}
 #winbar{margin:4px 0 6px}
 @media(max-width:1100px){.side{display:flex;flex-direction:column}#storysec{order:-1}}
 </style>
-<script>if(/[?&]embed\b/.test(location.search)) document.documentElement.classList.add("embed")</script>
-<style>.embed body{background:transparent}.embed header,.embed .bar,.embed aside.side,.embed section.band,.embed footer,.embed #lb,.embed .main>div>.row,.embed #status,.embed .chead small,.embed #prog,.embed #winbar button{display:none!important}.embed .main{display:block;padding:0 4px}.embed .chead h2{font-size:15px;margin:0}</style>
+<script>if(/[?&]embed\b/.test(location.search)) document.documentElement.classList.add("embed"); if(/[?&]controls\b/.test(location.search)) document.documentElement.classList.add("ctl")</script>
+<style>.embed body{background:transparent}.embed header,.embed .bar,.embed aside.side,.embed section.band,.embed footer,.embed #lb,.embed .main>div>.row,.embed #status,.embed .chead small,.embed #prog,.embed #winbar button{display:none!important}.embed .main{display:block;padding:0 4px}.embed .chead h2{font-size:15px;margin:0}.embed.ctl .bar{display:flex!important;padding:8px 4px}.embed.ctl #lb{display:flex!important}.embed.ctl #winbar button{display:inline-flex!important}</style>
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 <body>
 <div id="prog"></div>
@@ -183,7 +183,8 @@ h3.wh{font-size:14px;font-weight:600;margin:12px 0 0}
 <div class="main">
 <div>
 <p class="status" id="status">Loading data…</p>
-<div class="chead"><h2 id="odh">Optical density</h2><small id="hint">Drag across a chart to zoom, double-click to show all.</small></div>
+<div class="chead"><h2 id="odh">Optical density</h2><small id="hint"></small></div>
+<div class="zbar" id="zbar"></div>
 <div id="winbar" class="row" hidden><button type="button" id="wprev">Previous window</button><button type="button" id="wnext">Next window</button><span class="meta" id="wlabel"></span></div>
 <div id="lb" class="lb">
 <div class="lbrow"><span class="lbh">Lines</span><span id="lines"></span></div>
@@ -254,6 +255,8 @@ h3.wh{font-size:14px;font-weight:600;margin:12px 0 0}
 <script src="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.iife.min.js"></script>
 <!--DSP_ROUTE-->
 <script src="/dsp/amybo.js"></script>
+<script src="/dsp/lib.js"></script>
+<script src="/dsp/zoom.js"></script>
 <script>
 {
 const ARTIFACT_URL = location.origin + location.pathname;
@@ -282,7 +285,7 @@ let viewsDocs = [], notesDocs = [], storyDocs = [], openView = null, names = {};
 let story = null, step = 0, editing = null, edStory = null, touched = false;
 const DEF = {v:3, exp:DEFAULT_EXP, mode:"time", win:null, cmp:{on:false, with:[], m:"45"}, ch:{"45":true,"90":true,"135":true}, gr:true, temp:true, x0:null, x1:null,
   set:{on:false,s:60}, spg:{on:false,m:0}, cyc:{on:false,p:20,raw:true}, y:"raw", x:"h",
-  lines:{critical:true, fault:true, lab:false, presence:false, job:false, system:false, notes:true}, bands:{"el-gap":{on:true}}};
+  lines:{critical:true, fault:true, lab:false, presence:false, job:false, system:false, notes:true}, bands:{"el-gap":{on:true}}, yz:{}};
 let S = clone(DEF);
 const utc = (h, withSec) => utcAt(X.T0 + h*3600000, withSec);
 
@@ -422,17 +425,28 @@ function selected(u){ const sel = u.select; if(!sel || sel.width < 3 || winMode(
 function mk(el, data, ser, opts){
   const xlab = winMode() ? "Seconds after OFF" : (S.x==="h"||comparing()) ? "Hours" : "UTC";
   const xs = opts.xr || rangeNow();
-  const o = { width: el.clientWidth || 600, height: opts.h, cursor: {sync:{key: opts.nosync ? "w" : sync.key, setSeries:false}, drag:{x:!winMode(), y:false, setScale:false}},
-    scales: {x:{time:false, min: xs[0], max: xs[1]}, y:{auto:true}},
+  const o = { width: el.clientWidth || 600, height: opts.h, cursor: {sync:{key: opts.nosync ? "w" : sync.key, setSeries:false}, drag:{x:false, y:false, setScale:false}},
+    scales: {x:{time:false, min: xs[0], max: xs[1]}, y: S.yz && S.yz[opts.key||"od"] ? {auto:false, range: S.yz[opts.key||"od"].slice()} : {auto:true}},
     axes: [{stroke: colour("--ink2"), grid:{stroke: colour("--rule"), width:1}, ticks:{stroke: colour("--rule")}, splits: ticks, values: tickLabel, font: "12px Literata, Georgia, serif"},
            {stroke: colour("--ink2"), grid:{stroke: colour("--rule"), width:1}, ticks:{stroke: colour("--rule")}, size: 64, font: "12px Literata, Georgia, serif", values: opts.axfmt ? (u,v)=>v.map(x=>opts.axfmt(x)) : undefined}],
     series: [{label: xlab, value:(u,v)=> v==null ? "–" : (winMode() ? v.toFixed(0)+" s" : (S.x==="h"||comparing()) ? fmtH(v)+" h" : utc(v,true))}, ...ser],
     legend: {live:true},
-    hooks: {drawClear:[u => { if(opts.pre) opts.pre(u); drawBands(u, opts.main); }], draw:[u => drawLines(u, opts.main)], setSelect:[selected], setCursor:[u => { if(opts.main) hoverInfo(u); }]} };
+    hooks: {drawClear:[u => { if(opts.pre) opts.pre(u); drawBands(u, opts.main); }], draw:[u => drawLines(u, opts.main)], setCursor:[u => { if(opts.main) hoverInfo(u); }]} };
   const p = new uPlot(o, data, el);
-  if(!winMode()) p.over.addEventListener("dblclick", ()=>{ S.x0 = null; S.x1 = null; touch(); syncInputs(); build(); renderLog(); markDirty(); });
+  if(window.DSP_ZOOM) DSP_ZOOM.attach(p, opts.key||"od");
   return p;
 }
+// Zoom (zoom.js): the time range shown, the whole range there is, and applying a new one (null: everything).
+// S.yz holds a box zoom's value range per chart ("od", "gr", "temp", "cmp", "w45"...), saved with a view like the time range.
+function xFull(){ return winMode() ? [0, X.winLen || 1] : [0, endAll()]; }
+function zoomApply(r, yk, yr, clearY){
+  if(clearY) S.yz = {};
+  else if(yk && yr){ S.yz = Object.assign({}, S.yz || {}); S.yz[yk] = [Math.min(yr[0], yr[1]), Math.max(yr[0], yr[1])]; }
+  if(winMode()) DSP_ZOOM.setWin(S.win, r);
+  else { S.x0 = r ? Math.max(0, r[0]) : null; S.x1 = r ? Math.min(endAll(), r[1]) : null; }
+  touch(); syncInputs(); build(); renderLog(); markDirty(); }
+window.DSP_X = { win: () => winMode(), full: xFull, range: () => winMode() ? DSP_ZOOM.winRange(S.win, X.winLen || 1) : rangeNow(), yz: () => S.yz || {}, plots: () => plots,
+  apply: zoomApply, restore: s => { S.yz = s.yz || {}; const f = xFull(); zoomApply(DSP_LIB.isFull(s.r, f) ? null : DSP_LIB.clampRange(s.r, f, 0)); } };
 function firstIn(ts, vs, a, b){ const got = []; for(let i = lowerBound(ts, a); i < ts.length && ts[i] <= b; i++){ if(vs[i]==null) continue; if(ts[i] > a + 0.25 && got.length >= 3) break; got.push(vs[i]); }
   if(!got.length) return null; got.sort((x,y)=>x-y); return got[got.length>>1]; }
 function build(){
@@ -470,8 +484,8 @@ function build(){
   }
   $("odh").textContent = "Optical density";
   plots.push(mk(div("pod"), odD, odS, {h: Hmain, main:true, axfmt: S.y==="pct" ? (v=>v.toFixed(0)+" %") : null}));
-  if(S.gr) plots.push(mk($("pgrw"), [X.H.gr, X.D.gr.v], [{label:"Growth rate", stroke: colour("--sgr"), width:1.25, value:(u,v)=> v==null?"–":v.toFixed(4)+" /h"}], {h:190, axfmt:v=>v.toFixed(2)}));
-  if(S.temp) plots.push(mk($("ptempw"), [X.H.temp, X.D.temp.v], [{label:"Temperature", stroke: colour("--stemp"), width:1.25, value:(u,v)=> v==null?"–":v.toFixed(2)+" °C"}], {h:170, axfmt:v=>v.toFixed(2)}));
+  if(S.gr) plots.push(mk($("pgrw"), [X.H.gr, X.D.gr.v], [{label:"Growth rate", stroke: colour("--sgr"), width:1.25, value:(u,v)=> v==null?"–":v.toFixed(4)+" /h"}], {h:190, key:"gr", axfmt:v=>v.toFixed(2)}));
+  if(S.temp) plots.push(mk($("ptempw"), [X.H.temp, X.D.temp.v], [{label:"Temperature", stroke: colour("--stemp"), width:1.25, value:(u,v)=> v==null?"–":v.toFixed(2)+" °C"}], {h:170, key:"temp", axfmt:v=>v.toFixed(2)}));
   for(const p of plots) sync.sub(p);
   window.__plots = plots; tagLogged();
   const kept = sr.keepM.reduce((s,v)=>s+v,0), n = X.H.od.length;
@@ -482,7 +496,7 @@ function div(parent){ const d = document.createElement("div"); $(parent).appendC
 function buildWindow(){
   const ws = windows(); if(S.win == null) S.win = pickWindow(((rangeNow()[0] + rangeNow()[1]) / 2) * 3600);
   let wi = ws.findIndex(w => Math.abs(w[0] - S.win) < 1); if(wi < 0){ S.win = pickWindow(S.win); wi = ws.findIndex(w => Math.abs(w[0] - S.win) < 1); }
-  const [a, b] = ws[wi], len = b - a, pause = pauseAt(a);
+  const [a, b] = ws[wi], len = b - a, pause = pauseAt(a); X.winLen = len;
   const i0 = lowerBound(X.D.od.t, a), i1 = lowerBound(X.D.od.t, b);
   const xs = []; for(let i=i0;i<i1;i++) xs.push(+(X.D.od.t[i] - a).toFixed(1));
   $("odh").textContent = "One OFF window: every reading, each angle on its own scale";
@@ -495,7 +509,7 @@ function buildWindow(){
     const ok = vs.filter(v=>v!=null); const lo = Math.min(...ok), hi = Math.max(...ok), md = ok.slice().sort((x,y)=>x-y)[ok.length>>1];
     const hd = document.createElement("h3"); hd.className = "wh"; hd.textContent = c + "°: " + ok.length + " readings, " + (ok.length ? lo.toPrecision(4) + " to " + hi.toPrecision(4) + ", spread " + (100*(hi-lo)/md).toFixed(1) + " % of the median" : "none"); $("pod").appendChild(hd);
     lines.push(c+"° spread "+(ok.length ? (100*(hi-lo)/md).toFixed(1)+" %" : "–"));
-    plots.push(mk(div("pod"), [xs, vs], [{label: c+"°", stroke: colour("--s"+c), width:1.5, points:{show:true, size:7, fill: colour("--s"+c)}, value:(u,v)=> v==null?"–":v.toPrecision(5)}], {h:170, xr:[0, len], nosync:false, pre, axfmt: v => v.toPrecision(3)})); }
+    plots.push(mk(div("pod"), [xs, vs], [{label: c+"°", stroke: colour("--s"+c), width:1.5, points:{show:true, size:7, fill: colour("--s"+c)}, value:(u,v)=> v==null?"–":v.toPrecision(5)}], {h:170, xr: window.DSP_ZOOM ? DSP_ZOOM.winRange(S.win, len) : [0, len], key:"w"+c, nosync:false, pre, axfmt: v => v.toPrecision(3)})); }
   $("status").textContent = "Grey: OD paused for " + (pause ?? "?") + " s after electrolysis switched off. Readings every 5 s until electrolysis switches on again. " + lines.join(", ") + ".";
 }
 $("wprev").addEventListener("click", () => { const ws = windows(); const i = ws.findIndex(w => Math.abs(w[0]-S.win) < 1); if(i > 0){ S.win = ws[i-1][0]; touch(); build(); markDirty(); } });
@@ -520,7 +534,7 @@ function buildCompare(Hm, a, b){
     data.push(arr); }
   const what = isOD ? "OD "+m+"°"+(S.cyc.on ? ", p"+S.cyc.p+" per OFF window" : "")+(S.y==="pct" ? ", % of start of range" : "") : (m==="gr" ? "Growth rate (per hour)" : "Temperature (°C)");
   $("odh").textContent = "Comparison: " + what;
-  plots.push(mk(div("pod"), data, ser, {h: Hm, main:true, axfmt: isOD ? (S.y==="pct" ? (v=>v.toFixed(0)+" %") : null) : (v=>v.toFixed(2))}));
+  plots.push(mk(div("pod"), data, ser, {h: Hm, main:true, key:"cmp", axfmt: isOD ? (S.y==="pct" ? (v=>v.toFixed(0)+" %") : null) : (v=>v.toFixed(2))}));
   $("status").textContent = "Comparing " + list.length + " experiments by hours since each one's time zero: " + list.map(s => EX[s].D.label + " (" + EX[s].D.t0What + ")").join("; ") + ". Hover for values.";
 }
 let rz = null; new ResizeObserver(()=>{ clearTimeout(rz); rz = setTimeout(build, 150) }).observe($("pod"));
