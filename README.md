@@ -128,6 +128,103 @@ People apply at [amybo.org/remote](https://amybo.org/remote/) (amy.bo/remote red
 - **Data:** tables `remote_experiments`, `remote_applications`, `remote_experiment_records`, `remote_actions`, `remote_class_codes`, `remote_join_attempts` and `remote_presence` (migrations `0014` to `0017`; `0015_remote_end_experiment.sql` which renames the first experiment to Martin's "AEP remote users" at `remote.amybo.org`). Besides ending, the cron Worker deletes unconfirmed applications after 3 days, and applications linked to no experiment after 180. See the [privacy notice](https://amybo.org/privacy/#remote-access-to-electropioreactors).
 - **Code and tests:** `src/remote/` (`core.ts` rules, `access.ts` Cloudflare API, `server.ts` handlers, emails and deletion), routes in `functions/api/remote/`, `functions/api/admin/remote.ts` and `functions/admin/remote/`, pages in `src/content/docs/remote/` with `src/components/remote/`. `node --test tests/remote.test.mjs` runs the real code on node:sqlite with every migration, the dev outbox and a fake Cloudflare API. `npm run build:test && npm run test:remote` drives the pages in Chromium and WebKit at iPhone size against `wrangler pages dev` and a stand-in for Cloudflare's API (needs playwright-core: set `PLAYWRIGHT_CORE` to an install if it is not in `node_modules`).
 
+## Zotero sync of closed-access papers (amybo.org/zotero/sync)
+
+A one-time sign-up: a member pastes a **read-only** Zotero key (own library + notes, no write, no files), and from then on
+every paper in their My Library collection **AMYBO closed** into the AMYBO group library
+(`ZOTERO_GROUP_ID`, 6719845), within about 5 minutes while they are adding papers, within the hour otherwise (6 hours after a
+quiet week), until they press Stop on that page or delete the key at zotero.org.
+
+- **No key (recommended):** the person makes a private group, sets File Editing to "No group file storage", and invites the AMYBO
+  Zotero account (`ZOTERO_AMYBO_ACCOUNT` in `workers/cron/wrangler.toml`), whose key is `ZOTERO_GROUP_KEY` (AMYBO
+  Read/Write, Default Group Permissions Read/Write; Read Only still syncs, but leaves no notes). At most hourly (`ZOTERO_DISCOVER`, `DISCOVER_MS`) the cron lists the
+  account's groups (`/users/<id>/groups`); each one other than AMYBO and not already shared with a key becomes a source
+  (row `user_id = -<group id>`, `via = 'amybo'`, `owner_id`), synced exactly like a group key's, if `groupGate` passes:
+  `type` Private, `libraryReading` members, `fileEditing` none, and nobody in it but its owner and the AMYBO account. Otherwise the admin is emailed once, and the AMYBO
+  account leaves one standalone note at the top of that group telling its owner exactly what to change, with links to the group's
+  settings pages; it is updated if the reasons change, deleted by itself once the group passes, and never synced
+  (`zotero_meta` `nokey_notes`). This needs the AMYBO account's key to have Default Group Permissions **Read/Write**;
+  without write access the note cannot be left, and the admin's email says so instead. A group the account
+  leaves (or that is deleted) drops out; its copies stay. Invitations must be accepted by hand from the AMYBO account.
+- **Two ways to sign up (`classifyKey` in `src/zotero/core.ts`, migration `0022`, `zotero_people.source`): a
+  personal-library key (AMYBO closed in My Library; Zotero cannot limit such a key to one collection, so it can read the
+  whole personal library, and the page says so), or the recommended way, a key with no personal access and read-only
+  access to exactly one group of the person's own (not the AMYBO group). Write access, "all groups" and several groups
+  are refused; a public group or one with other members is warned about. A group source is all of that group: its
+  top-level items stand for AMYBO closed's own, its folders for the sub-folders. Copies link back with
+  `owl:sameAs http://zotero.org/groups/<id>/items/<key>`. One sign-up per Zotero user: signing up with the other kind
+  replaces the first (the old source's papers keep their group copies, no longer updated).
+- **Folders:** papers in AMYBO closed and in every folder inside it, at any depth (`src/zotero/folders.ts`). A paper's
+  path under AMYBO closed (e.g. Fermentation › Yeast) is matched to the group's folders: names compared ignoring case,
+  accents, surrounding spaces and punctuation, with "&" as "and" and a trailing plural "s" dropped; first the whole path
+  from the group's top, then the deepest folder's name if exactly one group folder anywhere has it, then the same two
+  tests for each ancestor, nearest first. A paper in several folders goes in each match. With no match it goes in one
+  folder, `ZOTERO_INCOMING_COLLECTION` ("Incoming closed access"), found by name or made once: the only group folder this
+  code ever makes. Each path without a full match is emailed to `NOTIFY_EMAIL` once (with its paper count; also in the
+  cron log, `zotero_log` and the person's status on the sync page), and again once when the group gets a folder that
+  matches it; papers already in Incoming are not moved. Folders are set when the copy is made and, when the person moves
+  the paper (its folders changed, `zotero_items.folders`, migration `0021`), the newly matching folder is added. Nothing
+  is ever taken out of a group folder, and a copy already filed in the group does not also go into Incoming. Papers
+  directly in AMYBO closed go to `ZOTERO_GROUP_COLLECTION` if set, else stay unfiled. A 304 reads no folders. Changes are found with one
+  `items?since=` request for the whole library (plus `deleted?since=`), filtered to the folders under AMYBO closed;
+  only the first look (or a folder new under it) lists folders one by one, saved as it goes so it can span runs.
+- **Limits per run:** `ZOTERO_MAX_REQUESTS` Zotero requests (one person gets at most 60% of what is left while others
+  wait) and `ZOTERO_MAX_D1` D1 queries (default 700, inside Workers Paid's 1,000). A paper failing 5 checks in a row is
+  given up on (state `failed`, admin emailed once) until the person changes it.
+- **What goes:** item fields, creators, abstract, DOI, tags, child notes, and PDF highlights and comments as one child
+  note. Every copy gets the tag `Closed Access`. **Never** files or attachments (not read, never sent).
+- **No duplicates:** an existing group copy is found by the earlier mapping, by `owl:sameAs` on the My Library item (what a
+  drag leaves, as on Martin's first 50), or by `owl:sameAs` on the group item (what this sync writes, so Zotero desktop
+  treats them as linked items and a later drag by hand makes no second copy). The same DOI or title without a link is
+  reported and left alone.
+- **Adaptive polling (the default):** the cron Worker runs every 5 minutes and checks a person every
+  `ZOTERO_ACTIVE_MINUTES` (5) while their library has changed within the last `ZOTERO_ACTIVE_WINDOW_MINUTES` (60), and
+  every `ZOTERO_IDLE_MINUTES` (60) otherwise, and every `ZOTERO_DORMANT_MINUTES` (360) once there has been no activity
+  for `ZOTERO_DORMANT_AFTER_DAYS` (7; before any change is seen, the sign-up counts as activity). A change is a check Zotero answers 200 (the library version went up); it is
+  recorded in `zotero_people.last_change_at` (migration `0019`), so each change starts the hour again. A check with
+  nothing changed is one request answered 304 and reads no item rows from D1. At most 20 people and
+  `ZOTERO_MAX_REQUESTS` a run, people with recent changes first, then the longest overdue.
+- **"Open Zotero" link (wake):** Start syncing also answers a wake token and the collection key, shown as a
+  bookmarkable link and button, "Zotero" (the line above it says new papers are shared within about 5 minutes):
+  `/zotero/sync/#wake=<token>&c=<collection key>` (`src/zotero/wake-link.ts`; in the fragment, so neither reaches a
+  server log). Opening it calls `POST /api/zotero/wake`, then sends the person on to
+  `https://www.zotero.org/mylibrary/collections/<collection key>` (or `https://www.zotero.org/mylibrary` without one),
+  whether the wake worked, was limited, failed or took over 3 s. The wake makes that one person due at once and active
+  (`last_change_at` = now), so the next cron run, within 5 minutes, checks them first and then every 5 minutes for the
+  hour, from any tier. The token is 24 random bytes, stored only as a hash (`wake_hash`, migration `0020`), can do
+  nothing else (not stop, not read status), is replaced on a new Start and deleted on Stop; the answer names nobody. At
+  most one wake a minute per person (`woken_at`), plus the per-address limit. The check runs in the cron Worker, which
+  alone holds the group key, so a wake is "within 5 minutes", not instant.
+- **Push (off by default):** the `ZoteroStream` Durable Object (`workers/cron/stream.ts`, logic in `src/zotero/stream.ts`, SQLite-backed as
+  the Workers Free plan requires) keeps one WebSocket to Zotero's [streaming API](https://www.zotero.org/support/dev/web_api/v3/streaming_api)
+  with each person's key subscribed to their own library only. A `topicUpdated` runs that person's sync 30 s after the last
+  change of a burst (at most 3 minutes after the first). A key Zotero refuses closes the whole connection (code 4403), so
+  keys are subscribed one at a time; the refused person is synced at once (a 403 there revokes them as below) and left out
+  of the next connection. A watchdog alarm every minute runs due syncs, reconnects with backoff, picks up sign-ups and
+  stops from D1, and every 2 minutes re-sends one subscription to prove the line is alive (a line left quiet for 10 minutes was found dead
+  in testing). Keys are held in memory only.
+  Only with `ZOTERO_PUSH = "true"` does the cron start the object; with `"false"` (the default since 10 Dec 2026) it is
+  never addressed, so never created. The class and its migration stay declared, so it can be turned on later.
+- **Incremental:** a sync reads only what changed, with Zotero's `since` versions; nothing changed costs one request
+  (304). With push on, set `ZOTERO_SYNC_MINUTES = "1440"` too: one fixed interval for everyone, so the cron's check
+  becomes a daily backup for anything the stream missed. A D1 run lock keeps a push and the cron from syncing at once.
+  `ZOTERO_DRY_RUN = "true"` reads everything and refuses every write before it leaves, for a first look. A first big sync carries on every 5 minutes within `ZOTERO_MAX_REQUESTS`
+  (default 35 a run on the Workers free plan, 500 with `PAID_PLAN=true`). Backoff and Retry-After are obeyed; writes carry
+  `If-Unmodified-Since-Version` (and `Zotero-Write-Token` on creates).
+- **Removed from the collection:** the group copy stays and is no longer updated (logged). A copy deleted in the group is
+  not made again. This code never deletes anything in the group.
+- **Stopping:** Stop (stop token or the key) deletes the stored key at once. A key that Zotero refuses (403) marks the
+  person `revoked`, drops their key and emails `NOTIFY_EMAIL`.
+- **Keys at rest:** AES-256-GCM under `ZOTERO_KEY_SECRET` (a secret on the Pages project and the cron Worker, same value).
+  The group write key `ZOTERO_GROUP_KEY` is a secret on the cron Worker only. Without both, the cron does nothing.
+
+Code: `src/zotero/` (`core.ts` mapping and matching, `api.ts` Zotero client, `sync.ts` the sync run, `stream.ts` the push,
+`server.ts` the page's API), `workers/cron/stream.ts`, `functions/api/zotero/`, `src/components/zotero/SyncForm.astro`, `src/content/docs/zotero/sync.mdx`, tables in
+`eventsandeye/migrations/0018_zotero_sync.sql` and `0019_zotero_adaptive.sql`. Tests: `tests/zotero.test.mjs` against an in-memory Zotero
+(`tests/helpers/zotero-fake.mjs`) loaded with a recorded, sanitised fixture; `tests/zotero-stream.test.mjs` drives the push with a stand-in for
+stream.zotero.org that behaves as the real one does. A read-only dry run against real libraries:
+`node scripts/zotero-dry-run.mjs --hdr <file with "Zotero-API-Key: ...">` (every non-GET is refused before it leaves).
+
 ## DSP story pages (amybo.org/DSP/EXPERIMENT/Name)
 
 The data sharing platform (DSP) page from the claude.ai prototype, moved here so that students and collaborators can sign in and take part. `amybo.org/DSP/GLAS26DEC/Martin` (any case; `amy.bo/DSP/...` already redirects to the same path here) opens experiment GLAS26DEC and plays Martin's story for it: a sequence of saved chart views, a paragraph each. The last step leads to the story's hypothesis, the forum.amybo.org thread about it (read only, each post attributed and linked, refreshed every 2 minutes at most) and a vote: "Should we test this hypothesis, and if so how?", with the author's options and **Other** (a short title of 3 to 60 characters and optional text up to 600, which everyone can then vote for). One vote per person, changeable until the author or an admin closes it. Results are shown after you vote (and to everyone once closed), split into **owners** and **viewers**.
@@ -136,7 +233,7 @@ The data sharing platform (DSP) page from the claude.ai prototype, moved here so
 - **Roles per experiment:** owners are the people signed up with the class code to the Remote course linked to the experiment (`dsp_experiments.remote_experiment_id`; for GLAS26DEC, `remote.amybo.org`), and the admins (`ADMIN_EMAILS`). Everyone else signed in is a viewer. The role is recorded with each vote, so results survive the course's sign-ups being deleted.
 - **Names:** students keep the public name they chose for Remote; anyone else chooses one (same rules, unique across both) before voting or saving.
 - **Saved views, notes and stories** are stored as on claude.ai, one document per person and collection (`dsp_docs`); `public/dsp/amybo.js` stands in for claude.ai's database calls, so the page's own code is the prototype's with a few lines changed. People change only their own; admins can delete anyone's.
-- **Data:** the experiments' files (`index.json`, `exp/<slug>.json`, as made by `build_data.py` in AMYBO-MC `DSP/`) are read from the private R2 bucket `amybo-dsp` (binding `DSP_DATA`, keys `dsp/data/...`; the deploy workflow needs a step binding it, like the `amybo-links` one, which has to be pushed by someone whose token has the `workflow` scope) through `GET /api/dsp/data/...`, behind the same sign-in, so the data is never in this public repository. Upload with `npx wrangler r2 object put amybo-dsp/dsp/data/<file> --file <file> --jurisdiction eu --remote`. The live feed (a cron Worker polling the Pi every 60 s, AMYBO-MC `DSP/live-data-options.md`) will write the same shape from D1 behind the same endpoint, so the page does not change.
+- **Data:** the experiments' files (`index.json`, `exp/<slug>.json`, as made by `build_data.py` in AMYBO-MC `DSP/`) are read from the private R2 bucket `amybo-dsp` (binding `DSP_DATA` in `wrangler.toml`, keys `dsp/data/...`; the bucket must exist before a production deploy) through `GET /api/dsp/data/...`, behind the same sign-in, so the data is never in this public repository. Upload with `npx wrangler r2 object put amybo-dsp/dsp/data/<file> --file <file> --jurisdiction eu --remote`. The live feed (a cron Worker polling the Pi every 60 s, AMYBO-MC `DSP/live-data-options.md`) will write the same shape from D1 behind the same endpoint, so the page does not change.
 - **Forum:** the organiser links a thread from the box under the hypothesis ("Organiser: forum thread and vote"). Posts are fetched server-side from `forum.amybo.org/t/<id>.json`, reduced to plain text (no markup reaches the page) and cached for 2 minutes.
 - **Write-ups:** `/DSP/<EXP>/<Name>` shows that person's write-up of the experiment when they have one (`dsp_docs`, collection `writeups`): hypothesis, test, result, conclusion cycles with live charts (saved views, `/dsp/?embed=1#<view>`, framable by this site only), pictures, clips and detail pages (`/DSP/<EXP>/<Name>/<page>`). The text is a small safe Markdown (`public/dsp/writeup.js`); links may go only to detail pages, saved views, media, `#section` and https. **Customise view** copies the write-up (or starts a blank one) into the reader's own, saved under their public name; they cannot change anyone else's. Pictures, clips and model pages come from the private bucket (`dsp/media/<file>`, `GET /api/dsp/media/...`, byte ranges for video). Write-up text is loaded from SQL kept outside this repository, not seeded here.
 - **Editing:** the owner's **Edit** button (on a detail page, **Edit this page**) opens one editor for the whole story: title, summary, Draft, every section (add, duplicate, reorder, delete; cycle or text), each figure (insert a saved chart, a picture or clip from the bucket; the organiser can upload), every detail page, and their vote and ranking (question, text, options; removing an option removes its votes). Each box has a live preview. Every save keeps the replaced copy in `dsp_versions` (last 100), and **History** restores any of them; unsaved edits are kept in the browser until saved. **Export** downloads the whole story as JSON and Markdown.
@@ -148,8 +245,8 @@ The data sharing platform (DSP) page from the claude.ai prototype, moved here so
 - **Rankings by drag:** drag a reason by its grip (mouse: anywhere on the row; touch: the grip) into place; the arrow keys, Home and End on a focused grip and the small ▲ ▼ buttons still work.
 - **Explorer generation:** `public/dsp/index.html` is generated by AMYBO-MC `DSP/amybo-org/port.py` from the prototype; the zoom hooks (`DSP_ZOOM.attach`, `window.DSP_X`), the `?controls` embed mode and the Draft badge colour are replacements there, so re-run it rather than editing the output.
 - **Browser checks:** `v9.mjs` (Playwright, run on the Mac against a local `wrangler pages dev` with a copy of the state) checks the starting page, saving views and name clashes, marquee, pinch, wheel and button zoom, the model, mouse, touch and keyboard ranking, folding, and axe, at desktop and phone widths in light and dark.
-- **Reports (the Lab):** `/DSP/reports` and `/DSP/reports/<name>` open the report builder, `public/dsp/lab/` (plain ES modules and a vendored uPlot, no build step; `js/core/` is pure and unit-tested in `tests/lab/`, `js/ui/` is the page, `js/config.js` switches between this site and a stand-alone file-served copy). One report compares up to eight experiments on shared, linked charts (hours since start, clock time, or matched at an OD), with growth numbers in plain words, the experiment log, notes, and photos and video placed on the charts by the time they were taken (each can be shifted). The server side is `src/dsp/lab.ts` with its checks in `src/dsp/lab-core.ts`: `/api/dsp/lab/docs/reports|media` (one list per person in `dsp_lab_docs`, migration 0020; report names are unique across people; nobody writes another person's list), `/api/dsp/lab/media/<file>` (uploads by organisers and class-code students only, named `u-<person id>-<random>.<ext>`, 95 MB a file and 1 GB a person, byte ranges for video, deleted only by their owner) and `/api/dsp/lab/index.json` (more experiments for the Lab's list, from `dsp/data/lab-index.json` in the bucket; empty when absent). **Fork** on any saved report (your own too) calls `POST /api/dsp/lab/fork { author, key }`: a new report in your own list, named `<name> copy` (then `copy 2`…), titled `… (copy)`, with `forkedFrom { author, key, name, by }` recorded by the server and kept across later saves (the page cannot set or forge it); the original is not touched, and the copy shows "Forked from <name> by <person>", linked while the original exists. Forking follows the rule for saving (signed in with a public name), so outside viewers may fork. A write-up's **Compare** button opens `/DSP/reports?add=mn01/<experiment>`. Tests: `npm run test:dsp` (server, `tests/dsp-lab.test.mjs`) and `npm run test:lab` (the four test files that read real experiment files skip themselves unless `tests/lab/fixtures/` holds them; it is git-ignored).
-- **Code and tests:** `src/dsp/` (`core.ts` rules, `server.ts` handlers and sign-in), `functions/api/dsp/[[path]].ts`, the page route in `functions/_middleware.ts`, `public/dsp/` (page, `amybo.js`, picture), migration `0019_dsp.sql` (tables and Martin's ported story, views and vote). `tests/dsp.test.mjs` also covers named views, the starting page, the media sandbox header and the zoom, list, fold, summary and log helpers in `lib.js`. `npm run test:dsp` runs the real code on node:sqlite with every migration.
+- **Reports (the Lab):** `/DSP/reports` and `/DSP/reports/<name>` open the report builder, `public/dsp/lab/` (plain ES modules and a vendored uPlot, no build step; `js/core/` is pure and unit-tested in `tests/lab/`, `js/ui/` is the page, `js/config.js` switches between this site and a stand-alone file-served copy). One report compares up to eight experiments on shared, linked charts (hours since start, clock time, or matched at an OD), with growth numbers in plain words, the experiment log, notes, and photos and video placed on the charts by the time they were taken (each can be shifted). The server side is `src/dsp/lab.ts` with its checks in `src/dsp/lab-core.ts`: `/api/dsp/lab/docs/reports|media` (one list per person in `dsp_lab_docs`, migration 0026; report names are unique across people; nobody writes another person's list), `/api/dsp/lab/media/<file>` (uploads by organisers and class-code students only, named `u-<person id>-<random>.<ext>`, 95 MB a file and 1 GB a person, byte ranges for video, deleted only by their owner) and `/api/dsp/lab/index.json` (more experiments for the Lab's list, from `dsp/data/lab-index.json` in the bucket; empty when absent). **Fork** on any saved report (your own too) calls `POST /api/dsp/lab/fork { author, key }`: a new report in your own list, named `<name> copy` (then `copy 2`…), titled `… (copy)`, with `forkedFrom { author, key, name, by }` recorded by the server and kept across later saves (the page cannot set or forge it); the original is not touched, and the copy shows "Forked from <name> by <person>", linked while the original exists. Forking follows the rule for saving (signed in with a public name), so outside viewers may fork. A write-up's **Compare** button opens `/DSP/reports?add=mn01/<experiment>`. Tests: `npm run test:dsp` (server, `tests/dsp-lab.test.mjs`) and `npm run test:lab` (the four test files that read real experiment files skip themselves unless `tests/lab/fixtures/` holds them; it is git-ignored).
+- **Code and tests:** `src/dsp/` (`core.ts` rules, `server.ts` handlers and sign-in), `functions/api/dsp/[[path]].ts`, the page route in `functions/_middleware.ts`, `public/dsp/` (page, `amybo.js`, picture), migration `0025_dsp.sql` (tables and Martin's ported story, views and vote). `tests/dsp.test.mjs` also covers named views, the starting page, the media sandbox header and the zoom, list, fold, summary and log helpers in `lib.js`. `npm run test:dsp` runs the real code on node:sqlite with every migration.
 
 ## Deploying from GitHub (the quick route)
 
