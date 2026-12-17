@@ -151,7 +151,7 @@ test('lab page: /DSP/reports and /DSP/reports/<name> serve the report builder; i
 	assert.equal((await call(env, 'none', 'lab/masters')).status, 200);
 	assert.equal((await call(env, 'none', 'lab/docs/media')).status, 401);
 	assert.equal((await call(env, 'none', 'lab/fork', { method: 'POST', json: { author: 'x', key: 'y' } })).status, 401);
-	assert.equal((await call(env, 'none', 'me')).status, 401);
+	assert.equal((await call(env, 'none', 'me')).status, 200); // signed out, 'me' answers with no id (the DSP pages are public)
 	assert.equal((await call(env, 'none', 'lab/zotero?q=yeast')).status, 401);
 	// Log in (local development): sets the cookie and goes back, adding ?signup for a new account; never off-site.
 	res = await page('/dsp/login?as=ada%40student.test&to=%2FDSP%2Freports%3Fnew&signup=1');
