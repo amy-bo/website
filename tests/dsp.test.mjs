@@ -58,7 +58,8 @@ test('roles: class-code students and admins are owners; everyone else signed in 
 	assert.equal((await call(env, 'hello@amybo.org', 'me?exp=glas26dec')).data.role, 'owner');
 	assert.equal((await call(env, 'eve@elsewhere.test', 'me?exp=glas26dec')).data.role, 'viewer');
 	assert.equal((await call(env, 'carol@labcrafter.test', 'me?exp=glas26dec')).data.role, 'viewer');
-	assert.equal((await call(env, 'none', 'me')).status, 401);
+	// Signed out, the pages still read: 'me' answers with no id, so the page shows its Log in button.
+	assert.equal((await call(env, 'none', 'me')).data.id, '');
 	// The story owner in the link, any case.
 	assert.equal((await call(env, 'carol@labcrafter.test', 'me?exp=GLAS26DEC&owner=mArTiN')).data.ownerId, 'umartin');
 	assert.match((await call(env, 'carol@labcrafter.test', 'me?exp=glas26dec&owner=Nobody')).data.ownerError, /Nobody/);
@@ -123,7 +124,10 @@ test('saved views: authors write only their own; cross-site writes refused', asy
 test('outside local development the dev cookie is ignored', async () => {
 	const env = setup({ DEV_MODE: undefined });
 	const request = new Request('https://amybo.org/api/dsp/me', { headers: { cookie: 'dsp_dev_email=hello@amybo.org' } });
-	assert.equal((await server.dspApi({ env, request, data: {} })).status, 401);
+	const res = await server.dspApi({ env, request, data: {} });
+	const body = await res.json(); assert.equal(body.id ?? body.data?.id, '');
+	const write = new Request('https://amybo.org/api/dsp/vote', { method: 'POST', headers: { cookie: 'dsp_dev_email=hello@amybo.org', 'content-type': 'application/json', origin: 'https://amybo.org' }, body: '{}' });
+	assert.equal((await server.dspApi({ env, request: write, data: {} })).status, 401);
 });
 
 test('ranking polls: orders checked, Other added in place, Borda points split by role', async () => {

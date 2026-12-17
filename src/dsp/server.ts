@@ -330,8 +330,9 @@ export async function dspApi(ctx: Ctx): Promise<Response> {
 		const email = await signedInEmail(env, request);
 		const m = request.method;
 		// Signed out, the report builder may still read (experiment data, saved reports, master reports): the Log in
-		// dialog appears only when someone saves, forks or adds photos. Uploaded photos and clips stay sign-in only.
-		const readableSignedOut = m === 'GET' && /^(data\/(index\.json|exp\/[a-z0-9-]{1,64}\.json)|lab\/index\.json|lab\/docs\/reports|lab\/masters)$/.test(path);
+		// dialog appears only when someone saves, forks or adds photos. The DSP pages are public too: write-ups, views, their
+		// pictures and clips, the vote and the forum read signed out; every change still needs a sign-in.
+		const readableSignedOut = m === 'GET' && (/^(data\/(index\.json|exp\/[a-z0-9-]{1,64}\.json)|lab\/index\.json|lab\/docs\/reports|lab\/masters|me|profiles|poll|forum)$/.test(path) || /^(docs|media)\//.test(path));
 		if (!email && !readableSignedOut) throw new DspError('Please sign in.', 401, 'sign_in');
 		const me: Me = email ? await whoAmI(env, email) : { id: '', name: null, admin: false, remote: null };
 		if (m !== 'GET' && m !== 'HEAD') sameSite(request);
@@ -649,7 +650,8 @@ export async function dspPage(ctx: Ctx & { env: DspEnv & { ASSETS: { fetch: (r: 
 	if (!m || ctx.request.method !== 'GET' || url.pathname === '/dsp/') return null;
 	const [, expRaw, ownerRaw, detailRaw] = m;
 	if (expRaw && ['img', 'data', 'writeup', 'amybo'].includes(expRaw.toLowerCase())) return null;
-	if (!(await signedInEmail(ctx.env, ctx.request))) return new Response('Please sign in (Cloudflare Access).', { status: 401 });
+	// The pages are public: anyone can read a write-up, a view or the starting page signed out. Saving, voting and editing
+	// still need a sign-in, checked by the API (/api/dsp/...) on every write.
 	let owner: string | null = null;
 	try { owner = ownerRaw ? decodeURIComponent(ownerRaw) : null; } catch { return new Response('Not found', { status: 404 }); }
 	// /DSP/<EXPERIMENT> on its own: the starting page, built from the experiment's own data, from which anyone signed in
