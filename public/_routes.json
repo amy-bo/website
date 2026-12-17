@@ -9,7 +9,13 @@
 		"/api/*",
 		"/events/next",
 		"/remote",
-		"/remote/"
+		"/remote/",
+		"/dsp",
+		"/dsp/*",
+		"/DSP",
+		"/DSP/*",
+		"/Dsp",
+		"/Dsp/*"
 	],
 	"exclude": [
 		"/links/edit",
