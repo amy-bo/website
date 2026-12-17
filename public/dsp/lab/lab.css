@@ -530,7 +530,7 @@ button:disabled{cursor:default}
 .chip-line:hover{background:var(--paper)}
 .chip-line.is-hollow .lg-swatch{opacity:.3}
 .lg-swatch{display:block;flex-shrink:0}
-.legend .lg-sub{padding-left:40px}
+.legend .lg-sub{padding-left:34px;gap:2px 14px;flex-wrap:wrap}
 .legend .lg-sub .lg-name{display:inline-flex;align-items:center;gap:8px;font-weight:400}
 .lg-pick{margin-left:-4px;color:var(--ink2)}
 .ms-scope{grid-column:1/-1;margin:0 0 4px;font-size:13px;color:var(--ink2)}
@@ -545,3 +545,7 @@ button:disabled{cursor:default}
 .lg-chip{display:block;width:14px;height:14px;border-radius:3px}
 .chip-line.is-hollow .lg-chip{opacity:.3}
 .ms-multi span{white-space:nowrap}
+/* The experiments' one-line summaries, above the chart (core/summary.js). */
+.run-summary{margin:14px 0 0;color:var(--ink2);font-size:14px;line-height:1.45}
+.run-summary p{margin:0}
+.run-summary b{color:var(--ink);font-weight:600}

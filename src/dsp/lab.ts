@@ -15,7 +15,7 @@
 //   PUT  lab/media/<file>          upload one of my own (u-<my id>-<random>[-t].<ext>); organisers and class students
 //   DELETE lab/media/<file>        remove one of my own
 import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
-import { DspError } from './core';
+import { DspError, RESERVED_VIEW_NAMES } from './core';
 import { checkLabMedia, checkLabReports, cleanMasters, forkedFromByKey, forkName, forkTitle, LAB_COLLS, type LabColl, labDocJson, masterChange, MAX_MEDIA_BYTES, MAX_MEDIA_TOTAL_BYTES, ownMediaName } from './lab-core';
 
 interface LabEnv { DB: D1Database; DSP_DATA?: R2Bucket; ZOTERO_API_KEY?: string; ZOTERO_GROUP_ID?: string }
@@ -52,6 +52,30 @@ async function allReports(env: LabEnv): Promise<Map<string, Record<string, any>[
 		try { const items = JSON.parse(r.data).items; out.set(r.author, Array.isArray(items) ? items : []); } catch { out.set(r.author, []); }
 	}
 	return out;
+}
+
+/**
+ * Why a new report name cannot be used, or null. A report is also a link, /DSP/<EXPERIMENT>/<name>, and that link shows a
+ * person's write-up or a saved view first: so a new report may not take a public name, a saved view's name or one of the
+ * site's own address names.
+ */
+async function linkNameClash(env: LabEnv, key: string): Promise<string | null> {
+	if (RESERVED_VIEW_NAMES.has(key)) return 'is part of the site\'s own addresses';
+	if (await env.DB.prepare('SELECT 1 FROM dsp_people WHERE name_key = ?').bind(key).first()) return 'is someone\'s public name';
+	if (await env.DB.prepare('SELECT 1 FROM remote_applications WHERE name_key = ?').bind(key).first().catch(() => null)) return 'is someone\'s public name';
+	const rows = await env.DB.prepare("SELECT data FROM dsp_docs WHERE coll = 'writeups'").all<{ data: string }>().catch(() => ({ results: [] as { data: string }[] }));
+	for (const r of rows.results) {
+		try {
+			for (const it of JSON.parse(r.data).items ?? []) if (it && typeof it.view === 'string' && it.view.trim().replace(/\s+/g, ' ').toLowerCase() === key) return 'is a saved view\'s name';
+		} catch {}
+	}
+	return null;
+}
+
+/** True when some saved report (anyone's) has this name key. */
+export async function labReportExists(env: LabEnv, key: string): Promise<boolean> {
+	for (const list of (await allReports(env)).values()) if (list.some((it) => it && it.key === key)) return true;
+	return false;
 }
 
 /** One Zotero item as a reference: key, a short citation, the full endnote text, and a link (DOI, URL or Zotero). */
@@ -95,7 +119,14 @@ export async function labApi(env: LabEnv, request: Request, me: LabMe, path: str
 				const all = await allReports(env);
 				const taken = new Set<string>();
 				for (const [author, list] of all) if (author !== me.id) for (const it of list) if (it && typeof it.key === 'string') taken.add(it.key);
-				data = labDocJson(checkLabReports(items, taken, forkedFromByKey(all.get(me.id))).map((it) => ({ ...it, by: me.name })));
+				const checked = checkLabReports(items, taken, forkedFromByKey(all.get(me.id)));
+				const had = new Set((all.get(me.id) ?? []).map((it) => it && it.key));
+				for (const it of checked) {
+					if (had.has(it.key)) continue;
+					const why = await linkNameClash(env, it.key);
+					if (why) throw new DspError(`"${it.name}" ${why}; choose another name for your report.`, 409, 'name_taken');
+				}
+				data = labDocJson(checked.map((it) => ({ ...it, by: me.name })));
 			} else {
 				data = labDocJson(checkLabMedia(items, me.id).map((it) => ({ ...it, by: me.name })));
 			}
@@ -226,8 +257,30 @@ export async function labApi(env: LabEnv, request: Request, me: LabMe, path: str
 }
 
 /**
- * /DSP/reports and /DSP/reports/<name> (any case): the report builder page, public/dsp/lab/index.html, told which saved
- * report to open. Returns undefined for any other address, and null for the Lab's own files (served as they are).
+ * The report builder page, public/dsp/lab/index.html, told which saved report to open and, at /DSP/<EXPERIMENT>, which
+ * experiment it is about (it opens with that experiment chosen, and saves its reports at /DSP/<EXPERIMENT>/<name>).
+ * At /DSP/ an old explorer link (a #hash or ?embed) is sent on to the explorer, /dsp/explorer.
+ */
+export async function labHtml(
+	url: URL,
+	assets: { fetch: (r: Request | string) => Promise<Response> },
+	boot: { name: string | null; exp?: string },
+	{ explorerLinks = false } = {},
+): Promise<Response> {
+	const page = await assets.fetch(new Request(new URL('/dsp/lab/index.html', url)));
+	if (!page.ok) return new Response('Not found', { status: 404 });
+	const data = { mode: 'api', name: boot.name, ...(boot.exp ? { exp: boot.exp } : {}) };
+	const old = explorerLinks
+		? '<script>if(/[?&]embed\\b/.test(location.search)||(location.hash.length>1&&!/^#r=/.test(location.hash)))location.replace("/dsp/explorer"+location.search+location.hash)</script>'
+		: '';
+	const boot1 = `<base href="/dsp/lab/">${old}<script>window.DSP_LAB=${JSON.stringify(data).replace(/</g, '\\u003c')}</script>`;
+	const html = (await page.text()).replace('<!--DSP_LAB-->', boot1);
+	return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex' } });
+}
+
+/**
+ * /DSP, /DSP/ (the experiments page: the report builder's chooser), /DSP/reports and /DSP/reports/<name> (any case):
+ * the report builder page. Returns undefined for any other address, and null for the Lab's own files (served as they are).
  */
 export async function labPage(
 	request: Request,
@@ -236,15 +289,12 @@ export async function labPage(
 ): Promise<Response | null | undefined> {
 	const url = new URL(request.url);
 	if (/^\/dsp\/lab(\/|$)/i.test(url.pathname)) return null;
+	const home = /^\/dsp\/?$/i.test(url.pathname);
 	const m = /^\/dsp\/reports(?:\/([^/.]{1,80}))?\/?$/i.exec(url.pathname);
-	if (!m || request.method !== 'GET') return undefined;
+	if ((!m && !home) || request.method !== 'GET') return undefined;
 	if (!(await signedIn())) return new Response('Please sign in (Cloudflare Access).', { status: 401 });
 	let name: string | null = null;
-	try { name = m[1] ? decodeURIComponent(m[1]) : null; } catch { return new Response('Not found', { status: 404 }); }
+	try { name = m && m[1] ? decodeURIComponent(m[1]) : null; } catch { return new Response('Not found', { status: 404 }); }
 	if (name && !/^[\p{L}\p{N} _-]{1,24}$/u.test(name)) return new Response('Not found', { status: 404 });
-	const page = await assets.fetch(new Request(new URL('/dsp/lab/index.html', url)));
-	if (!page.ok) return new Response('Not found', { status: 404 });
-	const boot = `<base href="/dsp/lab/"><script>window.DSP_LAB=${JSON.stringify({ mode: 'api', name }).replace(/</g, '\\u003c')}</script>`;
-	const html = (await page.text()).replace('<!--DSP_LAB-->', boot);
-	return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex' } });
+	return labHtml(url, assets, { name }, { explorerLinks: home });
 }

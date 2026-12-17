@@ -376,8 +376,11 @@ export function setAlign(report, align) {
 }
 
 /** Make an empty report with one default OD chart. */
+/** The chart a new report opens with: every OD angle (one line each, named by angle), smoothed so it reads at a glance. */
+export const FIRST_CHART = { metric: 'od*', multi: true, smoothS: 1800 };
+
 export function newReport(rnd = Math.random) {
-	return { v: 1, title: '', runs: [], align: 'start', matchLevel: null, matchMetric: 'od90', x: null, map: true, blocks: [newBlock('chart', {}, rnd)] };
+	return { v: 1, title: '', runs: [], align: 'start', matchLevel: null, matchMetric: 'od90', x: null, map: true, blocks: [newBlock('chart', FIRST_CHART, rnd)] };
 }
 
 /** Make any JSON value into a valid Report: defaults filled, bad parts dropped or clamped, 8 runs and 40 blocks at most. */

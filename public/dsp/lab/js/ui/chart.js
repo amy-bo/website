@@ -81,8 +81,9 @@ function decimated(tr, which, a, b, px) {
 
 /** The metric a chart block shows: its own when any run has it, else od90 or the first OD key, else anything. */
 export function resolveMetric(ctx, block) {
-	if (block.metric === 'od*') return 'od*';
 	const runs = ctx.visibleRuns();
+	// Every OD angle, unless no run has angles (an imported run with plain 'od'): then the usual choice below.
+	if (block.metric === 'od*' && (!runs.length || odKeys(runs).length)) return 'od*';
 	if (!runs.length || runs.some((r) => S.seriesOf(r.run, block.metric))) return block.metric;
 	for (const k of ['od90']) if (runs.some((r) => S.seriesOf(r.run, k))) return k;
 	for (const r of runs) {
@@ -538,7 +539,8 @@ export function createChart(el, opts) {
 			decs.push({ line, main, raw });
 			total += main.t.length;
 		}
-		const extras = built.measures.slice(1);
+		// Every OD angle ('od*') is one measure on the left axis: its angles are not extra measures for the caption.
+		const extras = built.metric === 'od*' ? [] : built.measures.slice(1);
 		built.extras = extras;
 		// Merge every x onto one ascending grid.
 		const all = new Float64Array(decs.reduce((n, d) => n + d.main.t.length + (d.raw ? d.raw.t.length : 0), 0));
