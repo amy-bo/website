@@ -20,7 +20,7 @@
 	const media = (f) => '/api/dsp/media/' + encodeURIComponent(f);
 	function href(t) {
 		if (t.startsWith('detail:')) return base() + '/' + t.slice(7).replace(/[^a-z0-9-]/g, '');
-		if (t.startsWith('data:')) return '/dsp/#' + t.slice(5).replace(/[^a-z0-9-]/gi, '');
+		if (t.startsWith('data:')) return '/dsp/explorer#' + t.slice(5).replace(/[^a-z0-9-]/gi, '');
 		if (t.startsWith('media:')) return media(t.slice(6));
 		if (/^#[a-z0-9-]{1,40}$/i.test(t)) return t;
 		if (/^https:\/\/[^\s"'<>]+$/.test(t)) return t;
@@ -70,10 +70,10 @@
 		const cap = caption ? '<figcaption>' + inline(caption) + '</figcaption>' : '';
 		if (kind === 'chart') {
 			// {{chart all}}: every data line of this experiment, with the chart's own controls (the starting page's chart).
-			if (args[0] === 'all') return '<figure class="chartfig"><iframe class="chart" loading="lazy" title="All the data of ' + esc(R.exp.toUpperCase()) + '" src="/dsp/?embed=1&amp;controls=1#e-' + esc(R.exp) + '" style="height:900px"></iframe>' + cap + '<div class="meta"><a href="/dsp/#e-' + esc(R.exp) + '">Open it full size, with the log and notes</a></div></figure>';
+			if (args[0] === 'all') return '<figure class="chartfig"><iframe class="chart" loading="lazy" title="All the data of ' + esc(R.exp.toUpperCase()) + '" src="/dsp/explorer?embed=1&amp;controls=1#e-' + esc(R.exp) + '" style="height:900px"></iframe>' + cap + '<div class="meta"><a href="/dsp/explorer#e-' + esc(R.exp) + '">Open it full size, with the log and notes</a></div></figure>';
 			const id = (args[0] || '').replace(/[^a-z0-9]/gi, '');
 			const v = views.find((v) => v.id === id);
-			return '<figure class="chartfig"><iframe class="chart" loading="lazy" title="' + esc(v ? v.name : 'Chart') + '" src="/dsp/?embed=1#' + id + '"></iframe>' + cap + '<div class="meta"><a href="/dsp/#' + id + '">Open this chart with every control</a></div></figure>';
+			return '<figure class="chartfig"><iframe class="chart" loading="lazy" title="' + esc(v ? v.name : 'Chart') + '" src="/dsp/explorer?embed=1#' + id + '"></iframe>' + cap + '<div class="meta"><a href="/dsp/explorer#' + id + '">Open this chart with every control</a></div></figure>';
 		}
 		if (kind === 'video') { const f = (args[0] || '').replace(/[^a-z0-9._-]/gi, ''); return '<figure><video controls preload="metadata" playsinline src="' + media(f) + '"></video>' + cap + '</figure>'; }
 		const imgs = args.filter((f) => /^[a-z0-9._-]+$/i.test(f)).map((f) => '<a href="' + media(f) + '" target="_blank" rel="noopener"><img src="' + media(f) + '" alt="' + esc(f.replace(/[-_.]/g, ' ')) + '" loading="lazy"></a>').join('');
@@ -213,7 +213,7 @@
 	function render() {
 		const main = $('main');
 		if (!wu) {
-			main.innerHTML = '<h1>No write-up yet</h1><p>' + esc(ownerName || R.owner || 'This person') + ' has not written up ' + esc(R.exp.toUpperCase()) + ' yet.</p><p><a class="btn" href="/dsp/#e-' + esc(R.exp) + '">Show all data</a></p>';
+			main.innerHTML = '<h1>No write-up yet</h1><p>' + esc(ownerName || R.owner || 'This person') + ' has not written up ' + esc(R.exp.toUpperCase()) + ' yet.</p><p><a class="btn" href="/dsp/explorer#e-' + esc(R.exp) + '">Show all data</a></p>';
 			return;
 		}
 		document.title = wu.title + ' · AMYBO DSP';
@@ -226,7 +226,7 @@
 		let h = '<h1>' + esc(wu.title) + '</h1>' + by + (wu.abstract ? '<div class="abstract">' + md(wu.abstract) + '</div>' : '');
 		for (const s of wu.sections || []) h += sectionHtml(s);
 		if (wu.start) h += '<div id="addbar" class="addbar"></div>';
-		h += '<p class="more" style="margin-top:32px">Every reading, the full experiment log and the automatic write-up: <a href="/dsp/#e-' + esc(R.exp) + '">Show all data</a>.' + (wu.details && Object.keys(wu.details).length ? ' Detail pages: ' + Object.entries(wu.details).map(([k, d]) => '<a href="' + base() + '/' + esc(k) + '">' + esc(d.title) + '</a>').join(', ') + '.' : '') + '</p>';
+		h += '<p class="more" style="margin-top:32px">Every reading, the full experiment log and the automatic write-up: <a href="/dsp/explorer#e-' + esc(R.exp) + '">Show all data</a>.' + (wu.details && Object.keys(wu.details).length ? ' Detail pages: ' + Object.entries(wu.details).map(([k, d]) => '<a href="' + base() + '/' + esc(k) + '">' + esc(d.title) + '</a>').join(', ') + '.' : '') + '</p>';
 		main.innerHTML = h;
 		after(main);
 		if (window.DSP_RANK) window.DSP_RANK.mount(main.querySelector('[data-rank]'));
@@ -555,7 +555,7 @@
 			h += '<div class="row"><label class="grow">Chart <select data-f="chart"><option value="all"' + (m[1] === 'all' ? ' selected' : '') + '>All the data, with its controls</option>' +
 				views.map((v) => '<option value="' + esc(v.id) + '"' + (m[1] === v.id ? ' selected' : '') + '>' + esc(v.name) + ' (' + esc(v.by) + ')</option>').join('') + '</select></label>' +
 				'<label class="grow">Caption <input type="text" data-f="caption" value="' + esc(m[2] || '') + '" placeholder="optional"></label></div>' +
-				'<p class="meta">Saved views of the chart are made on the <a href="/dsp/#e-' + esc(R.exp) + '" target="_blank" rel="noopener">full chart page</a> (Views, Save view); they appear in this list.</p>';
+				'<p class="meta">Saved views of the chart are made on the <a href="/dsp/explorer#e-' + esc(R.exp) + '" target="_blank" rel="noopener">full chart page</a> (Views, Save view); they appear in this list.</p>';
 		}
 		return h + '<div class="cpv">' + cardPreview(s) + '</div></li>';
 	}
@@ -640,10 +640,10 @@
 	(async () => {
 		me = await D.me;
 		if (me.error) { $('msg').textContent = me.error.status === 401 ? 'Please sign in to read this write-up.' : 'The write-up could not be loaded: ' + me.error.message; return; }
-		if (me.ownerError && !R.start) { $('main').innerHTML = '<h1>Not found</h1><p>' + esc(me.ownerError) + '</p><p><a class="btn" href="/dsp/#e-' + esc(R.exp) + '">Show all data</a></p>'; return; }
+		if (me.ownerError && !R.start) { $('main').innerHTML = '<h1>Not found</h1><p>' + esc(me.ownerError) + '</p><p><a class="btn" href="/dsp/explorer#e-' + esc(R.exp) + '">Show all data</a></p>'; return; }
 		owner = me.ownerId; viewName = R.start ? null : me.view || null;
 		$('expname').textContent = me.exp || R.exp.toUpperCase();
-		$('alldata').href = '/dsp/#e-' + R.exp;
+		$('alldata').href = '/dsp/explorer#e-' + R.exp;
 		// The report builder (/DSP/reports), opened with this experiment. MN01 is the only unit in the data files so far.
 		if ($('compare')) $('compare').href = '/DSP/reports?add=mn01/' + encodeURIComponent(R.exp);
 		try {

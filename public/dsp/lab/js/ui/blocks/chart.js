@@ -308,6 +308,7 @@ function create(ctx, block0) {
 		const plan = planLines(ctx, block);
 		const keys = chartKeys();
 		if (plan.nRuns === 1 && plan.nKeys > 1) return ctx.nameOf(plan.lines[0].runId);
+		if (resolveMetric(ctx, block) === 'od*') return 'OD, all angles';
 		if (keys.length > 1) return keys.map((k) => S.metricLabel(k).label).join(', ');
 		const m = keys[0] || resolveMetric(ctx, block);
 		return m === 'od*' ? 'OD, all angles' : S.metricLabel(m).label;
@@ -383,16 +384,18 @@ function create(ctx, block0) {
 			li.addEventListener('pointerleave', () => ctx.setHoverRun(null));
 			legend.append(li);
 			// Several measures for this experiment: a line per measure under it, named as on the chart.
+			// All on one row (a legend that reads across, as the lines do), wrapping only when it must.
 			if (mine.length > 1) {
+				const sub = h('li', { class: 'lg lg-sub', dataset: { run: ref.id } });
 				for (const l of mine) {
 					const b = h('button', { type: 'button', class: 'lg-name lg-measure', 'aria-haspopup': 'dialog', title: `${S.metricLabel(l.key).label}: line colour, type, weight and axis` },
 						swatch(l, ref.id), l.name, l.y2 ? h('span', { class: 'lg-axis' }, 'right axis') : null);
 					b.addEventListener('click', () => openMeasureStyle(b, l.key));
-					const sub = h('li', { class: 'lg lg-sub', dataset: { run: ref.id } }, b);
-					sub.addEventListener('pointerenter', () => ctx.setHoverRun(ref.id));
-					sub.addEventListener('pointerleave', () => ctx.setHoverRun(null));
-					legend.append(sub);
+					sub.append(b);
 				}
+				sub.addEventListener('pointerenter', () => ctx.setHoverRun(ref.id));
+				sub.addEventListener('pointerleave', () => ctx.setHoverRun(null));
+				legend.append(sub);
 			}
 		}
 		if (block.show.group && block.layout !== 'grid') {

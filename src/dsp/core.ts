@@ -40,7 +40,7 @@ export function checkName(v: unknown): { name: string; key: string } {
 
 /** Names a saved view of an experiment cannot have: they are parts of the site's own addresses, or would read as one. */
 export const RESERVED_VIEW_NAMES = new Set([
-	'all', 'amybo', 'api', 'admin', 'assets', 'blank', 'data', 'dev-login', 'dsp', 'edit', 'help', 'img', 'index', 'login', 'logout',
+	'all', 'amybo', 'api', 'admin', 'assets', 'blank', 'data', 'dev-login', 'dsp', 'edit', 'explorer', 'help', 'img', 'index', 'login', 'logout',
 	'lab', 'media', 'new', 'none', 'reports', 'save', 'start', 'summary', 'view', 'views', 'writeup', 'writeups',
 ]);
 

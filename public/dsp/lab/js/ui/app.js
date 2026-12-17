@@ -21,6 +21,7 @@ import { unitWord } from '../core/time-axis.js';
 import { config } from '../config.js';
 import { dspLogo } from './logo.js';
 import { renderAccount } from './account.js';
+import { runSummary } from '../core/summary.js';
 
 // Optional page modules written by other authors (each exports install(ctx)). Add a name when its file lands.
 export const EXTRA_MODULES = ['save', 'media-add', 'lane-media', 'media-peek', 'media-viewer', 'blocks/stats'];
@@ -649,7 +650,9 @@ function buildShell() {
 	dom.blocks = h('div', { class: 'blocks' });
 	dom.endnotes = h('section', { class: 'endnotes', hidden: true, 'aria-labelledby': 'endnotes-h' });
 	dom.empty = h('div', { class: 'empty-host' });
-	dom.main = h('main', { id: 'main', class: 'main' }, dom.empty, dom.trayHost, dom.blocks, dom.endnotes);
+	// One line per experiment, from what its Pioreactor recorded (core/summary.js), above everything else.
+	dom.summary = h('div', { class: 'run-summary', hidden: true });
+	dom.main = h('main', { id: 'main', class: 'main' }, dom.empty, dom.summary, dom.trayHost, dom.blocks, dom.endnotes);
 	dom.timelineHost = h('div', { class: 'timeline-host' });
 	dom.readout = h('div', { class: 'readout', hidden: true, 'aria-hidden': 'true' });
 	dom.foot = h('div', { class: 'foot' }, dom.readout, dom.timelineHost);
@@ -663,7 +666,25 @@ function buildShell() {
 		const fh = dom.foot.hidden ? 0 : dom.foot.getBoundingClientRect().height;
 		document.documentElement.style.setProperty('--foot-h', `${Math.round(fh + 16)}px`);
 	}).observe(dom.foot);
+	on('report', paintSummary);
+	on('runs', paintSummary);
 	applyTheme();
+}
+
+/** The experiments' one-line summaries: one line each, the name first when there are several (three at most). */
+function paintSummary() {
+	const refs = state.report.runs;
+	clear(dom.summary);
+	const many = refs.length > 1;
+	for (const ref of refs.slice(0, 3)) {
+		const run = state.runs.get(ref.id);
+		if (!run) continue;
+		const text = runSummary(run);
+		if (!text) continue;
+		dom.summary.append(h('p', null, many ? h('b', null, `${ctx.nameOf(ref.id)}: `) : null, text));
+	}
+	if (refs.length > 3) dom.summary.append(h('p', { class: 'muted' }, `and ${refs.length - 3} more`));
+	dom.summary.hidden = !dom.summary.childNodes.length;
 }
 
 // ---------- the report title ----------
@@ -1168,6 +1189,27 @@ async function reportFromAddress() {
 	return { report: withNumbers(report), from: 'add' };
 }
 
+/**
+ * /DSP/<EXPERIMENT> (config.exp): a new report holding that experiment, with the default chart (its OD lines), or null
+ * when a saved report is named in the address or the experiment is not in the list.
+ */
+async function reportForExperiment() {
+	if (!config.exp || config.nameInUrl()) return null;
+	try {
+		state.catalogue = await source.catalogue();
+		state.catalogueState = 'ready';
+	} catch {
+		return null;
+	}
+	const hit = state.catalogue.find((e) => e.slug === config.exp) || state.catalogue.find((e) => String(e.id).split('/').pop() === config.exp);
+	if (!hit) {
+		toast(`No experiment called ${config.exp.toUpperCase()}; pick one here`);
+		window.history.replaceState(null, '', config.homeUrl || location.pathname);
+		return null;
+	}
+	return { report: R.addRun(R.newReport(), hit.id, exampleGroups[hit.id] ? { group: exampleGroups[hit.id] } : {}), from: 'exp' };
+}
+
 async function start() {
 	state.mode = config.mode;
 	if (config.mode === 'api') {
@@ -1195,7 +1237,7 @@ async function start() {
 	}
 	window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => applyTheme());
 
-	const asked = await reportFromAddress();
+	const asked = (await reportFromAddress()) || (await reportForExperiment());
 	const draft = readDraft();
 	const hasDraft = !!(draft && draft.runs.length);
 	let report = asked ? asked.report : null;
@@ -1208,7 +1250,7 @@ async function start() {
 		p.delete('new');
 		window.history.replaceState(null, '', location.pathname + (p.toString() ? '?' + p : '') + location.hash);
 	}
-	if (!report && !config.nameInUrl() && hasDraft && !fresh) {
+	if (!report && !config.nameInUrl() && !config.exp && hasDraft && !fresh) {
 		report = draft;
 		from = 'draft';
 	}
@@ -1222,7 +1264,7 @@ async function start() {
 		toast('Your last draft is back', { actions: [{ label: 'Start new', onClick: () => commit(R.newReport()) }] });
 	} else if (fresh && hasDraft) {
 		toast('You have an unsaved draft', { actions: [{ label: 'Open it', onClick: () => ctx.load(draft) }], ms: 10000 });
-	} else if ((from === 'link' || from === 'add') && hasDraft && draftSnap(draft) !== draftSnap(state.report)) {
+	} else if ((from === 'link' || from === 'add' || from === 'exp') && hasDraft && draftSnap(draft) !== draftSnap(state.report)) {
 		toast('You have an unsaved draft', { actions: [{ label: 'Open it', onClick: () => ctx.load(draft) }], ms: 10000 });
 	}
 	for (const name of EXTRA_MODULES) {

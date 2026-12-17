@@ -13,7 +13,7 @@ import {
 	checkDoc, checkName, checkSuggestion, cleanSlug, type Coll, COLLS, DspError, nameKey, parseOptions, parseTopic, type Role, tally, topicId,
 	checkRanking, rankTally, splitRanking, checkWriteupViews, type WriteupItem,
 } from './core';
-import { labApi, labPage } from './lab';
+import { labApi, labHtml, labPage, labReportExists } from './lab';
 
 export interface DspEnv {
 	DB: D1Database;
@@ -401,6 +401,7 @@ export async function dspApi(ctx: Ctx): Promise<Response> {
 			if (clash) throw new DspError('That name is taken; choose another.', 409, 'name_taken');
 			// A name is also a link (/DSP/<EXPERIMENT>/<name>): it may not be a saved view's name already.
 			if ((await allWriteupItems(env)).some((i) => typeof i.item.view === 'string' && nameKey(i.item.view) === key)) throw new DspError('That name is taken by a saved view; choose another.', 409, 'name_taken');
+			if (await labReportExists(env, key)) throw new DspError('That name is taken by a saved report; choose another.', 409, 'name_taken');
 			try {
 				await env.DB.prepare('UPDATE dsp_people SET public_name = ?, name_key = ? WHERE id = ?').bind(name, key, me.id).run();
 			} catch {
@@ -606,12 +607,23 @@ export async function dspApi(ctx: Ctx): Promise<Response> {
 	}
 }
 
+/** True when /DSP/<EXPERIMENT>/<name> names a person (their write-up) or a saved view of that experiment. */
+async function writeupNameAt(env: DspEnv, exp: string, name: string): Promise<boolean> {
+	const key = nameKey(name);
+	if (await env.DB.prepare('SELECT 1 FROM dsp_people WHERE name_key = ?').bind(key).first()) return true;
+	if (await env.DB.prepare('SELECT 1 FROM remote_applications WHERE name_key = ?').bind(key).first().catch(() => null)) return true;
+	return !!(await findView(env, exp, name));
+}
+
 /**
- * amybo.org/DSP/<EXPERIMENT>/<Name>[/<detail>] (any case): that person's write-up of the experiment (public/dsp/writeup.html),
- * a saved view of that name (/DSP/<EXPERIMENT>/<view name>), or one of its detail pages. /DSP and /DSP/<EXPERIMENT> give the
- * starting page: a summary from the experiment's own data and one chart, to which anyone signed in can add log entries,
- * notes and charts and save the result as a named view. /dsp/ itself is the chart explorer with every series, log and the
- * automatic write-up ("Show all data").
+ * amybo.org/DSP (any case) and its pages:
+ *   /DSP, /DSP/                      the experiments page: the report builder's chooser (src/dsp/lab.ts)
+ *   /DSP/<EXPERIMENT>                the report builder with that experiment chosen: a one-line summary from its own data
+ *                                    and one chart; anyone signed in can add to it and save it as /DSP/<EXPERIMENT>/<name>
+ *   /DSP/<EXPERIMENT>/<Name>         a person's write-up (public/dsp/writeup.html) or a saved view of that name; else a
+ *                                    saved report of that name, in the report builder
+ *   /DSP/<EXPERIMENT>/<Name>/<detail>  one of a write-up's detail pages
+ *   /dsp/explorer                    the chart explorer with every series, log and the automatic write-up ("Show all data")
  */
 export async function dspPage(ctx: Ctx & { env: DspEnv & { ASSETS: { fetch: (r: Request | string) => Promise<Response> } } }): Promise<Response | null> {
 	const url = new URL(ctx.request.url);
@@ -645,19 +657,31 @@ export async function dspPage(ctx: Ctx & { env: DspEnv & { ASSETS: { fetch: (r: 
 	// signed out too (with its Log in dialog); its data still needs a sign-in.
 	const lab = await labPage(ctx.request, ctx.env.ASSETS, async () => true);
 	if (lab !== undefined) return lab;
-	// Files beside the pages (/dsp/amybo.js, /dsp/img/…) and the explorer itself (/dsp/) are served as they are.
-	const m = /^\/dsp(?:\/([a-z0-9-]+))?(?:\/([^/.]+))?(?:\/([a-z0-9-]+))?\/?$/i.exec(url.pathname);
-	if (!m || ctx.request.method !== 'GET' || url.pathname === '/dsp/') return null;
+	if (ctx.request.method !== 'GET') return null;
+	// The chart explorer (public/dsp/index.html), which used to be /dsp/: every series, the log, the automatic write-up.
+	if (/^\/dsp\/explorer\/?$/i.test(url.pathname)) {
+		const page = await ctx.env.ASSETS.fetch(new Request(new URL('/dsp/', url)));
+		if (!page.ok) return new Response('Not found', { status: 404 });
+		return new Response(await page.text(), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex' } });
+	}
+	// Files beside the pages (/dsp/amybo.js, /dsp/img/…) are served as they are.
+	const m = /^\/dsp\/([a-z0-9-]+)(?:\/([^/.]+))?(?:\/([a-z0-9-]+))?\/?$/i.exec(url.pathname);
+	if (!m) return null;
 	const [, expRaw, ownerRaw, detailRaw] = m;
-	if (expRaw && ['img', 'data', 'writeup', 'amybo'].includes(expRaw.toLowerCase())) return null;
-	// The pages are public: anyone can read a write-up, a view or the starting page signed out. Saving, voting and editing
-	// still need a sign-in, checked by the API (/api/dsp/...) on every write.
+	if (['img', 'data', 'writeup', 'amybo', 'explorer', 'index'].includes(expRaw.toLowerCase())) return null;
+	// The pages are public: anyone can read a write-up, a view, a report or the experiment's page signed out. Saving,
+	// voting and editing still need a sign-in, checked by the API (/api/dsp/...) on every write.
 	let owner: string | null = null;
 	try { owner = ownerRaw ? decodeURIComponent(ownerRaw) : null; } catch { return new Response('Not found', { status: 404 }); }
-	// /DSP/<EXPERIMENT> on its own: the starting page, built from the experiment's own data, from which anyone signed in
-	// can make and save a named view (/DSP/<EXPERIMENT>/<view name>).
-	const route = { exp: (expRaw ?? 'glas26dec').toLowerCase(), owner, detail: detailRaw ? detailRaw.toLowerCase() : null, start: !owner };
 	if (owner && !/^[\p{L}\p{N} _-]{1,24}$/u.test(owner)) return new Response('Not found', { status: 404 });
+	const exp = expRaw.toLowerCase();
+	// /DSP/<EXPERIMENT> on its own: the report builder with that experiment chosen (one clean chart, a one-line summary).
+	if (!owner) return labHtml(url, ctx.env.ASSETS, { name: null, exp });
+	// /DSP/<EXPERIMENT>/<name>: a person's write-up or a saved view come first (those links are older); then a saved report.
+	if (!detailRaw && !(await writeupNameAt(ctx.env, exp, owner)) && (await labReportExists(ctx.env, nameKey(owner)))) {
+		return labHtml(url, ctx.env.ASSETS, { name: owner, exp });
+	}
+	const route = { exp, owner, detail: detailRaw ? detailRaw.toLowerCase() : null, start: false };
 	const page = await ctx.env.ASSETS.fetch(new Request(new URL('/dsp/writeup.html', url)));
 	const html = (await page.text()).replace('<!--DSP_ROUTE-->', `<script>window.DSP_ROUTE=${JSON.stringify(route).replace(/</g, '\\u003c')}</script>`);
 	return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex' } });

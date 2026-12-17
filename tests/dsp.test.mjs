@@ -275,14 +275,46 @@ test('named views: /DSP/<EXPERIMENT>/<view name>, reserved names and clashes ref
 	assert.equal(core.checkViewName('My view').key, 'my view');
 });
 
-test('the starting page: /DSP/<EXPERIMENT> without a name', async () => {
+test('the experiments page and an experiment\'s page open the report builder; write-ups and views stay', async () => {
 	const env = setup();
-	const page = '<html><head><!--DSP_ROUTE--></head></html>';
-	env.ASSETS = { fetch: async () => new Response(page) };
-	const get = async (path) => (await server.dspPage({ env, request: new Request(`${BASE}${path}`, { headers: { cookie: 'dsp_dev_email=ada@student.test' } }), data: {} })).text();
-	assert.match(await get('/DSP/GLAS26DEC'), /"owner":null,"detail":null,"start":true/);
+	const pages = { '/dsp/writeup.html': '<html><head><!--DSP_ROUTE--></head></html>', '/dsp/lab/index.html': '<head><!--DSP_LAB--></head>', '/dsp/': '<title>DSP explorer</title>' };
+	env.ASSETS = { fetch: async (r) => { const p = new URL(typeof r === 'string' ? r : r.url).pathname; return p in pages ? new Response(pages[p]) : new Response('no', { status: 404 }); } };
+	const res = (path, who = 'ada@student.test') => server.dspPage({ env, request: new Request(`${BASE}${path}`, { headers: { cookie: `dsp_dev_email=${who}` } }), data: {} });
+	const get = async (path, who) => (await res(path, who)).text();
+	// /DSP and /DSP/ (any case): the experiments page, signed in or out; an old explorer link there goes on to /dsp/explorer.
+	for (const p of ['/DSP', '/DSP/', '/dsp/', '/Dsp']) assert.match(await get(p), /window\.DSP_LAB=\{"mode":"api","name":null\}/, p);
+	assert.match(await get('/DSP/', 'none'), /"mode":"api"/);
+	assert.match(await get('/DSP/'), /location\.replace\("\/dsp\/explorer"/);
+	// The explorer itself, at its own address.
+	assert.match(await get('/dsp/explorer'), /DSP explorer/);
+	// /DSP/<EXPERIMENT>: the report builder with that experiment chosen, signed out too.
+	assert.match(await get('/DSP/GLAS26DEC'), /window\.DSP_LAB=\{"mode":"api","name":null,"exp":"glas26dec"\}/);
+	assert.match(await get('/DSP/GLAS26DEC', 'none'), /"exp":"glas26dec"/);
+	assert.doesNotMatch(await get('/DSP/GLAS26DEC'), /explorer/);
+	// A person's write-up, a saved view and a detail page are unchanged.
 	assert.match(await get('/DSP/GLAS26DEC/Martin'), /"owner":"Martin","detail":null,"start":false/);
+	assert.match(await get('/DSP/GLAS26DEC/Martin', 'none'), /"owner":"Martin"/);
+	assert.match(await get('/DSP/GLAS26DEC/Martin/heater'), /"detail":"heater"/);
+	const ada = (await call(env, 'ada@student.test', 'me')).data;
+	await call(env, 'ada@student.test', `docs/writeups/${ada.id}`, { items: [{ id: 'wv', exp: 'glas26dec', view: 'Stirring faults', title: 'S', sections: [], details: {} }] }, 'PUT');
 	assert.match(await get('/DSP/GLAS26DEC/Stirring%20faults'), /"owner":"Stirring faults"/);
+	// A saved report of that name opens in the report builder at /DSP/<EXPERIMENT>/<name>; an unknown name is the write-up page.
+	const carol = (await call(env, 'carol@labcrafter.test', 'me')).data;
+	await call(env, 'carol@labcrafter.test', 'name', { name: 'Carol' });
+	const put = await call(env, 'carol@labcrafter.test', `lab/docs/reports/${carol.id}`, { items: [{ name: 'Night OD', report: { runs: [{ id: 'mn01/glas26dec' }] }, updatedAt: 1 }] }, 'PUT');
+	assert.equal(put.status, 200, JSON.stringify(put.data));
+	assert.match(await get('/DSP/GLAS26DEC/night%20od', 'none'), /window\.DSP_LAB=\{"mode":"api","name":"night od","exp":"glas26dec"\}/);
+	assert.match(await get('/DSP/GLAS26DEC/Nobody'), /"owner":"Nobody"/);
+	// A new report may not take a person's name or a saved view's name (those links show the write-up or the view).
+	for (const name of ['Martin', 'stirring faults', 'Summary']) {
+		const r = await call(env, 'carol@labcrafter.test', `lab/docs/reports/${carol.id}`, { items: [{ name: 'Night OD', report: { runs: [] }, updatedAt: 1 }, { name, report: { runs: [] }, updatedAt: 1 }] }, 'PUT');
+		assert.deepEqual([r.status, r.data.code], [409, 'name_taken'], name);
+	}
+	// Nor may a public name take a saved report's name.
+	assert.equal((await call(env, 'dan@labcrafter.test', 'name', { name: 'Night OD' })).status, 409);
+	// Not a page: other methods, files beside the pages.
+	assert.equal(await server.dspPage({ env, request: new Request(`${BASE}/dsp/amybo.js`), data: {} }), null);
+	assert.equal(await server.dspPage({ env, request: new Request(`${BASE}/dsp/img/x`), data: {} }), null);
 });
 
 test('model pages are served in a sandbox of their own', async () => {
